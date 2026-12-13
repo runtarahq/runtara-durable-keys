@@ -40,18 +40,28 @@
 //! The compiler gives every step a group, and every effect call a site. A hook is called
 //! with a place: a group's or a site's id, and a path with one entry for each loop,
 //! mapping form and parallel form around it, outermost first. The program's tables say,
-//! for each group, its step ID, the group around it (`parent`), and for each entry of its
-//! path the group whose form counts that entry. They say, for each site, the innermost
-//! group around it. [`group_key`] and [`site_key`] read them through [`Tables`].
+//! for each group, its step ID and the group around it (`parent`). For each group and each
+//! site, they say what each entry of its path is: an [`Entry`]. [`group_key`] and
+//! [`site_key`] read them through [`Tables`].
 //!
 //! - The frames are the steps around the place, outermost first, from the parent chain.
-//! - Each entry of the path is a pass of the step that counts it, in the order met.
-//! - An entry past the end of the innermost group's own path is counted by that group:
-//!   a site on pass 3 of its step's loop is `step~3_e7`.
-//! - An entry no step counts is left out. Only a parallel form outside every step makes
-//!   one. Each of its bodies runs once and holds steps of its own, so their IDs tell them
-//!   apart.
-//! - A group's own result has no record. A site's outcome is the record `e<site>`.
+//! - An [`Entry::Pass`] is a pass of the step that counts it, always a step around the
+//!   place: a loop or a mapping form is always some step's. A site on pass 3 of its step's
+//!   loop is `step~3_e7`.
+//! - An [`Entry::Branch`] is left out. A parallel form's body is always a step of its own,
+//!   named after the body (in Runtara Lisp, the future's binding), directly inside it: the
+//!   futures `orders` and `customers` of step `x` are `x.orders` and `x.customers`. Their
+//!   names tell the bodies apart, so reordering them changes no key.
+//! - Nothing is guessed. A group's path is its parent's, then passes of the parent's loops,
+//!   then at most the parallel body it is the step of. A site's is its group's, then passes
+//!   of the group's loops. A hook's path has exactly the place's entries. Tables that break
+//!   this are refused.
+//! - A group's own result has no record. A site's outcome is the record `e<ordinal>`, and
+//!   only a site's.
+//!
+//! [`check_tables`] checks a program's tables whole: the above for every group and site,
+//! and that steps directly inside one group have distinct IDs and sites inside one group
+//! distinct ordinals. Tables that pass give every place a key of its own.
 //!
 //! A key names steps by ID. The only numbers in it are passes and the effect site, so the
 //! same step at the same place has the same keys in a new version of the workflow.
@@ -447,24 +457,36 @@ pub fn parse(text: &str) -> Result<Key, KeyError> {
     Key::new(frames, record)
 }
 
+/// What an entry of a path is: the form around a place that the entry numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Entry {
+    /// A loop or a mapping form, counted by this group: the step whose passes it numbers.
+    Pass(u32),
+    /// A body of a parallel form. Its number is left out of the key.
+    Branch,
+}
+
 /// What [`group_key`] and [`site_key`] need to know of a group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Group<'a> {
     pub step_id: &'a str,
     /// The group this one is directly inside.
     pub parent: Option<u32>,
-    /// For each entry of the group's path, outermost first, the group whose form counts it.
-    /// `None` where no group is around that form.
-    pub path: &'a [Option<u32>],
+    /// What each entry of the path where the group is entered is, outermost first. A pass
+    /// is counted by a group around this one.
+    pub path: &'a [Entry],
 }
 
 /// What [`site_key`] needs to know of an effect site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Site {
+pub struct Site<'a> {
     /// The innermost group around the site, or `None` outside every group.
     pub group: Option<u32>,
     /// The site's 0-based ordinal within `group` (independent of sites in other groups).
     pub ordinal: u32,
+    /// What each entry of the site's path is, outermost first. A pass is counted by `group`
+    /// or a group around it.
+    pub path: &'a [Entry],
 }
 
 /// A program's site and group tables, as far as keys go.
@@ -472,15 +494,12 @@ pub trait Tables {
     /// The group with this id.
     fn group(&self, id: u32) -> Option<Group<'_>>;
     /// The site with this id, or `None` for no such site.
-    fn site(&self, site: u32) -> Option<Site>;
+    fn site(&self, site: u32) -> Option<Site<'_>>;
 }
 
-/// The frames at a place inside `innermost` (or outside every group), with `path`.
-fn frames(
-    innermost: Option<u32>,
-    path: &[u32],
-    tables: &impl Tables,
-) -> Result<Vec<Frame>, KeyError> {
+/// The groups from the outermost to `innermost`, each with its id. Refused where a group is
+/// missing or inside itself.
+fn chain(innermost: Option<u32>, tables: &impl Tables) -> Result<Vec<(u32, Group<'_>)>, KeyError> {
     let mut chain: Vec<(u32, Group<'_>)> = Vec::new();
     let mut at = innermost;
     while let Some(id) = at {
@@ -494,47 +513,103 @@ fn frames(
         chain.push((id, group));
     }
     chain.reverse();
-    let owners = chain.last().map_or(&[][..], |(_, group)| group.path);
-    if path.len() < owners.len() {
+    Ok(chain)
+}
+
+/// Check that `entries` are `base`'s, then only passes of `owner`, then, where `branch` is
+/// allowed, one [`Entry::Branch`] at the end. `what` names the place for an error.
+fn extends(
+    entries: &[Entry],
+    base: &[Entry],
+    owner: Option<u32>,
+    branch: bool,
+    what: &dyn Fn() -> String,
+) -> Result<(), KeyError> {
+    let refuse = |why: String| Err(KeyError::Tables(format!("{}: {why}", what())));
+    if !entries.starts_with(base) {
+        return refuse("its path does not begin with the path of the group around it".into());
+    }
+    let rest = &entries[base.len()..];
+    for (i, entry) in rest.iter().enumerate() {
+        match *entry {
+            Entry::Pass(group) if Some(group) == owner => {}
+            Entry::Pass(group) => {
+                return refuse(format!(
+                    "entry {} is counted by group {group}, not by the group directly around it",
+                    base.len() + i
+                ));
+            }
+            Entry::Branch if branch && i + 1 == rest.len() => {}
+            Entry::Branch => {
+                return refuse(format!(
+                    "entry {} is a parallel body with no step of its own directly inside it",
+                    base.len() + i
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check how the groups of `chain` nest: each one's path is its parent's, then passes of
+/// the parent's loops, then at most the parallel body the group is the step of.
+fn nests(chain: &[(u32, Group<'_>)]) -> Result<(), KeyError> {
+    let mut parent: Option<(u32, &[Entry])> = None;
+    for (id, group) in chain {
+        let (owner, base) = parent.map_or((None, &[][..]), |(p, path)| (Some(p), path));
+        extends(group.path, base, owner, true, &|| format!("group {id}"))?;
+        parent = Some((*id, group.path));
+    }
+    Ok(())
+}
+
+/// The frames of `chain`, at `path`, whose entries are `entries`. The entries have been
+/// checked: each pass is counted by a group of `chain`.
+fn frames(
+    chain: &[(u32, Group<'_>)],
+    path: &[u32],
+    entries: &[Entry],
+) -> Result<Vec<Frame>, KeyError> {
+    if path.len() != entries.len() {
         return Err(KeyError::Tables(format!(
-            "a path of {} entries, where the group's has {}",
+            "a path of {} entries, where the place has {}",
             path.len(),
-            owners.len()
+            entries.len()
         )));
     }
     let mut frames = chain
         .iter()
         .map(|(_, group)| Frame::new(group.step_id, Vec::new()))
         .collect::<Result<Vec<_>, _>>()?;
-    for (i, entry) in path.iter().enumerate() {
-        // A group's own path is counted by the groups around it. Past its end, the entries
-        // are the innermost group's own forms'.
-        let (owner, around) = match owners.get(i) {
-            Some(owner) => (*owner, &chain[..chain.len() - 1]),
-            None => (innermost, &chain[..]),
-        };
-        let Some(owner) = owner else {
-            continue;
-        };
-        let frame = around
-            .iter()
-            .position(|(id, _)| *id == owner)
-            .ok_or_else(|| {
-                KeyError::Tables(format!("entry {i} is counted by group {owner}, not around"))
-            })?;
-        frames[frame].passes.push(*entry);
+    for (entry, pass) in entries.iter().zip(path) {
+        if let Entry::Pass(owner) = *entry {
+            let frame = chain
+                .iter()
+                .position(|(id, _)| *id == owner)
+                .expect("a checked pass is counted by a group around it");
+            frames[frame].passes.push(*pass);
+        }
     }
     Ok(frames)
 }
 
-/// The key of a group at `path`: its step's result, or `record` of that step.
+/// The key of a group at `path`: its step's result, or `record` of that step. An effect's
+/// outcome is a site's record, not a group's: [`site_key`].
 pub fn group_key(
     group: u32,
     path: &[u32],
     tables: &impl Tables,
     record: Option<Record>,
 ) -> Result<Key, KeyError> {
-    Key::new(frames(Some(group), path, tables)?, record)
+    if record.is_some_and(|r| r.kind() == Kind::Effect) {
+        return Err(KeyError::Tables(
+            "an effect's outcome is a site's record, not a group's".to_string(),
+        ));
+    }
+    let chain = chain(Some(group), tables)?;
+    nests(&chain)?;
+    let entries = chain.last().expect("the group itself").1.path;
+    Key::new(frames(&chain, path, entries)?, record)
 }
 
 /// The key of an effect site's outcome at `path`.
@@ -542,10 +617,49 @@ pub fn site_key(site: u32, path: &[u32], tables: &impl Tables) -> Result<Key, Ke
     let info = tables
         .site(site)
         .ok_or_else(|| KeyError::Tables(format!("there is no site {site}")))?;
+    let chain = chain(info.group, tables)?;
+    nests(&chain)?;
+    let base = chain.last().map_or(&[][..], |(_, group)| group.path);
+    extends(info.path, base, info.group, false, &|| {
+        format!("site {site}")
+    })?;
     Key::new(
-        frames(info.group, path, tables)?,
+        frames(&chain, path, info.path)?,
         Some(Record::effect(info.ordinal)),
     )
+}
+
+/// Check a program's tables whole: every group and site from id 0 up to the first that is
+/// missing. Beside what [`group_key`] and [`site_key`] check of one place, that steps
+/// directly inside the same group (or outside every group) have distinct IDs, and sites
+/// inside the same group (or outside every group) distinct ordinals. Tables that pass give
+/// every place a key of its own.
+pub fn check_tables(tables: &impl Tables) -> Result<(), KeyError> {
+    use std::collections::HashMap;
+    let mut steps: HashMap<(Option<u32>, String), u32> = HashMap::new();
+    for (id, group) in (0..).map_while(|id| tables.group(id).map(|g| (id, g))) {
+        validate_step_id(group.step_id)?;
+        nests(&chain(Some(id), tables)?)?;
+        if let Some(other) = steps.insert((group.parent, group.step_id.to_string()), id) {
+            return Err(KeyError::Tables(format!(
+                "groups {other} and {id} are both step `{}` in the same group",
+                group.step_id
+            )));
+        }
+    }
+    let mut ordinals: HashMap<(Option<u32>, u32), u32> = HashMap::new();
+    for (id, site) in (0..).map_while(|id| tables.site(id).map(|s| (id, s))) {
+        let chain = chain(site.group, tables)?;
+        let base = chain.last().map_or(&[][..], |(_, group)| group.path);
+        extends(site.path, base, site.group, false, &|| format!("site {id}"))?;
+        if let Some(other) = ordinals.insert((site.group, site.ordinal), id) {
+            return Err(KeyError::Tables(format!(
+                "sites {other} and {id} both have ordinal {} in the same group",
+                site.ordinal
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A range of keys: every key that starts with the prefix.
