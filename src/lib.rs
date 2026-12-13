@@ -79,6 +79,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+pub mod codec;
+
 /// The longest step ID, in characters.
 pub const MAX_STEP_ID_LEN: usize = 64;
 
@@ -303,13 +305,25 @@ impl Record {
     }
 }
 
+impl Record {
+    fn raw(self) -> codec::RawRecord {
+        codec::RawRecord {
+            letters: self.kind.letters().as_bytes().to_vec(),
+            number: self.number,
+        }
+    }
+}
+
+/// Text the codec wrote: only the key's characters, which are ASCII.
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).expect("a key's text is ASCII")
+}
+
 impl fmt::Display for Record {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.kind.letters())?;
-        match self.number {
-            Some(n) => write!(f, "{n}"),
-            None => Ok(()),
-        }
+        let mut out = Vec::new();
+        codec::encode_record(&self.raw(), &mut out);
+        f.write_str(&text(out))
     }
 }
 
@@ -334,15 +348,20 @@ impl Frame {
     pub fn passes(&self) -> &[u32] {
         &self.passes
     }
+
+    fn raw(&self) -> codec::RawFrame {
+        codec::RawFrame {
+            step_id: self.step_id.as_bytes().to_vec(),
+            passes: self.passes.clone(),
+        }
+    }
 }
 
 impl fmt::Display for Frame {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.step_id)?;
-        for pass in &self.passes {
-            write!(f, "~{pass}")?;
-        }
-        Ok(())
+        let mut out = Vec::new();
+        codec::encode_frame(&self.raw(), &mut out);
+        f.write_str(&text(out))
     }
 }
 
@@ -375,30 +394,22 @@ impl Key {
     /// The key without its record: the frames, as text. Empty for a record outside every
     /// step.
     pub fn frame_path(&self) -> String {
-        use std::fmt::Write;
-        let mut path = String::new();
-        for (i, frame) in self.frames.iter().enumerate() {
-            if i > 0 {
-                path.push('.');
-            }
-            let _ = write!(path, "{frame}");
+        let mut out = Vec::new();
+        codec::encode_path(&self.raw().frames, &mut out);
+        text(out)
+    }
+
+    fn raw(&self) -> codec::RawKey {
+        codec::RawKey {
+            frames: self.frames.iter().map(Frame::raw).collect(),
+            record: self.record.map(Record::raw),
         }
-        path
     }
 }
 
 impl fmt::Display for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, frame) in self.frames.iter().enumerate() {
-            if i > 0 {
-                f.write_str(".")?;
-            }
-            write!(f, "{frame}")?;
-        }
-        match self.record {
-            Some(record) => write!(f, "_{record}"),
-            None => Ok(()),
-        }
+        f.write_str(&text(codec::encode(&self.raw())))
     }
 }
 
@@ -410,51 +421,39 @@ impl FromStr for Key {
     }
 }
 
-/// A number as a key writes it: digits, with no leading zero unless it is `0`.
-fn number(text: &str, what: &str) -> Result<u32, KeyError> {
-    let canonical = !text.is_empty()
-        && text.bytes().all(|b| b.is_ascii_digit())
-        && (text == "0" || !text.starts_with('0'));
-    canonical
-        .then(|| text.parse().ok())
-        .flatten()
-        .ok_or_else(|| KeyError::Syntax(format!("`{text}` is not a {what}")))
-}
-
-/// Read a key from its text.
+/// Read a key from its text. The text is read by [`codec::decode`]; the step ID rule and the
+/// record kinds are checked here.
 pub fn parse(text: &str) -> Result<Key, KeyError> {
-    let (path, record) = match text.split_once('_') {
-        Some((path, record)) => (path, Some(record)),
-        None => (text, None),
-    };
-    let mut frames = Vec::new();
-    if !path.is_empty() {
-        for frame in path.split('.') {
-            let mut parts = frame.split('~');
-            let step_id = parts.next().unwrap_or_default();
-            let passes = parts
-                .map(|pass| number(pass, "pass"))
-                .collect::<Result<_, _>>()?;
-            frames.push(Frame::new(step_id, passes)?);
-        }
-    }
-    let record = match record {
+    let raw = codec::decode(text.as_bytes()).map_err(|e| {
+        let expected = match e.expected {
+            codec::Expected::StepId => "a step ID",
+            codec::Expected::Number => "a number with no leading zero, at most 4294967295",
+            codec::Expected::Letters => "a record's letters",
+            codec::Expected::End => "`.`, `_` or the end",
+            codec::Expected::Something => "a frame or a record",
+        };
+        KeyError::Syntax(format!("expected {expected} at byte {}", e.at))
+    })?;
+    let frames = raw
+        .frames
+        .into_iter()
+        .map(|frame| Frame::new(text_of(frame.step_id), frame.passes))
+        .collect::<Result<Vec<_>, _>>()?;
+    let record = match raw.record {
         Some(record) => {
-            let letters = record.bytes().take_while(u8::is_ascii_lowercase).count();
-            let kind = Kind::from_letters(&record[..letters]).ok_or_else(|| {
-                KeyError::Syntax(format!("`{record}` is not a record of a known kind"))
-            })?;
-            let digits = &record[letters..];
-            let n = if digits.is_empty() {
-                None
-            } else {
-                Some(number(digits, "record number")?)
-            };
-            Some(Record::new(kind, n)?)
+            let letters = text_of(record.letters);
+            let kind = Kind::from_letters(&letters)
+                .ok_or_else(|| KeyError::Syntax(format!("`{letters}` is not a record kind")))?;
+            Some(Record::new(kind, record.number)?)
         }
         None => None,
     };
     Key::new(frames, record)
+}
+
+/// Bytes the codec read from a `str`, cut at ASCII bytes only: text again.
+fn text_of(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).expect("cut from a str at ASCII bytes")
 }
 
 /// What an entry of a path is: the form around a place that the entry numbers.

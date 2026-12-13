@@ -25,6 +25,23 @@ cargo check --target wasm32-unknown-unknown
 cargo test
 ```
 
+## Verification
+
+A key's text is written and read by `src/codec.rs`, which [Aeneas](https://github.com/AeneasVerif/aeneas) translates to Lean (`proofs/Codec/Types.lean`, `proofs/Codec/Funs.lean`). The proofs in `proofs/Codec/Proofs.lean` are about that translation, so they are about the code that runs. `Key`'s `Display` and `parse` call the codec.
+
+Proved so far: a number reads back as itself. `encode_u32` appends the decimal digits of `n` (`u32_round_trip`, `encode_u32.spec`), and `decode_u32` reads them back to `n` and the position after them, when a byte that is no digit, or the end, follows (`decode_u32.spec`). The proofs use Lean's standard axioms only.
+
+To check them:
+
+```sh
+# The Aeneas release proofs/lakefile.lean names, unpacked with Charon beside it, and the
+# nightly toolchain its rust-toolchain file names, with rustc-dev.
+export AENEAS_DIR=/path/to/aeneas
+scripts/check-proofs.sh   # translates again, fails on drift or `sorry`, then `lake build`
+```
+
+The first `lake build` in `proofs/` downloads Mathlib's prebuilt files: about 7 GiB in `proofs/.lake`.
+
 ## License
 
 AGPL-3.0-or-later. See [LICENSE](LICENSE).
