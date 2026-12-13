@@ -180,31 +180,80 @@ def codec.decode_u32
       ok (core.result.Result.Err
         { «at» := start, expected := codec.Expected.Number })
 
-/-- [runtara_durable_keys::codec::encode_frame]: loop 0:
-    Source: 'src/codec.rs', lines 112:4-115:5
+/-- [runtara_durable_keys::codec::push_all]: loop 0:
+    Source: 'src/codec.rs', lines 113:4-116:5
     Visibility: public -/
 @[rust_loop]
-def codec.encode_frame_loop0
-  (frame : codec.RawFrame) (out : alloc.vec.Vec Std.U8) (i : Std.Usize) :
-  Result ((alloc.vec.Vec Std.U32) × (alloc.vec.Vec Std.U8))
+def codec.push_all_loop
+  (src : Slice Std.U8) (out : alloc.vec.Vec Std.U8) (i : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
   := do
-  let i1 := alloc.vec.Vec.len frame.step_id
+  let i1 := Slice.len src
   if i < i1
   then
-    let i2 ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U8)
-        frame.step_id i
+    let i2 ← Slice.index_usize src i
     let out1 ← alloc.vec.Vec.push out i2
     let i3 ← i + 1#usize
-    codec.encode_frame_loop0 frame out1 i3
-  else ok (frame.passes, out)
+    codec.push_all_loop src out1 i3
+  else ok out
 partial_fixpoint
 
-/-- [runtara_durable_keys::codec::encode_frame]: loop 1:
-    Source: 'src/codec.rs', lines 117:4-121:5
+/-- [runtara_durable_keys::codec::push_all]:
+    Source: 'src/codec.rs', lines 111:0-117:1
+    Visibility: public -/
+@[reducible]
+def codec.push_all
+  (src : Slice Std.U8) (out : alloc.vec.Vec Std.U8) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  codec.push_all_loop src out 0#usize
+
+/-- [runtara_durable_keys::codec::in_run]:
+    Source: 'src/codec.rs', lines 120:0-122:1
+    Visibility: public -/
+def codec.in_run (letters : Bool) (b : Std.U8) : Result Bool := do
+  if letters
+  then codec.is_lower b
+  else codec.is_id_byte b
+
+/-- [runtara_durable_keys::codec::read_run]: loop 0:
+    Source: 'src/codec.rs', lines 128:4-131:5
     Visibility: public -/
 @[rust_loop]
-def codec.encode_frame_loop1
+def codec.read_run_loop
+  (bytes : Slice Std.U8) (letters : Bool) (i : Std.Usize)
+  (run : alloc.vec.Vec Std.U8) :
+  Result ((alloc.vec.Vec Std.U8) × Std.Usize)
+  := do
+  let i1 := Slice.len bytes
+  if i < i1
+  then
+    let i2 ← Slice.index_usize bytes i
+    let b ← codec.in_run letters i2
+    if b
+    then
+      let run1 ← alloc.vec.Vec.push run i2
+      let i3 ← i + 1#usize
+      codec.read_run_loop bytes letters i3 run1
+    else ok (run, i)
+  else ok (run, i)
+partial_fixpoint
+
+/-- [runtara_durable_keys::codec::read_run]:
+    Source: 'src/codec.rs', lines 125:0-133:1
+    Visibility: public -/
+@[reducible]
+def codec.read_run
+  (bytes : Slice Std.U8) (start : Std.Usize) (letters : Bool) :
+  Result ((alloc.vec.Vec Std.U8) × Std.Usize)
+  := do
+  codec.read_run_loop bytes letters start (alloc.vec.Vec.new Std.U8)
+
+/-- [runtara_durable_keys::codec::encode_frame]: loop 0:
+    Source: 'src/codec.rs', lines 138:4-142:5
+    Visibility: public -/
+@[rust_loop]
+def codec.encode_frame_loop
   (v : alloc.vec.Vec Std.U32) (out : alloc.vec.Vec Std.U8) (j : Std.Usize) :
   Result (alloc.vec.Vec Std.U8)
   := do
@@ -216,47 +265,26 @@ def codec.encode_frame_loop1
       alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32) v j
     let out2 ← codec.encode_u32 i1 out1
     let j1 ← j + 1#usize
-    codec.encode_frame_loop1 v out2 j1
+    codec.encode_frame_loop v out2 j1
   else ok out
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::encode_frame]:
-    Source: 'src/codec.rs', lines 110:0-122:1
+    Source: 'src/codec.rs', lines 135:0-143:1
     Visibility: public -/
 def codec.encode_frame
   (frame : codec.RawFrame) (out : alloc.vec.Vec Std.U8) :
   Result (alloc.vec.Vec Std.U8)
   := do
-  let (v, out1) ← codec.encode_frame_loop0 frame out 0#usize
-  codec.encode_frame_loop1 v out1 0#usize
+  let s := alloc.vec.Vec.deref frame.step_id
+  let out1 ← codec.push_all s out
+  codec.encode_frame_loop frame.passes out1 0#usize
 
 /-- [runtara_durable_keys::codec::decode_frame]: loop 0:
-    Source: 'src/codec.rs', lines 128:4-131:5
+    Source: 'src/codec.rs', lines 157:4-168:5
     Visibility: public -/
 @[rust_loop]
-def codec.decode_frame_loop0
-  (bytes : Slice Std.U8) (i : Std.Usize) (step_id : alloc.vec.Vec Std.U8) :
-  Result (Std.Usize × (alloc.vec.Vec Std.U8))
-  := do
-  let i1 := Slice.len bytes
-  if i < i1
-  then
-    let i2 ← Slice.index_usize bytes i
-    let b ← codec.is_id_byte i2
-    if b
-    then
-      let step_id1 ← alloc.vec.Vec.push step_id i2
-      let i3 ← i + 1#usize
-      codec.decode_frame_loop0 bytes i3 step_id1
-    else ok (i, step_id)
-  else ok (i, step_id)
-partial_fixpoint
-
-/-- [runtara_durable_keys::codec::decode_frame]: loop 1:
-    Source: 'src/codec.rs', lines 141:4-152:5
-    Visibility: public -/
-@[rust_loop]
-def codec.decode_frame_loop1
+def codec.decode_frame_loop
   (bytes : Slice Std.U8) (i : Std.Usize) (passes : alloc.vec.Vec Std.U32)
   (failed : Bool) (error_at : Std.Usize) :
   Result (Std.Usize × (alloc.vec.Vec Std.U32) × Bool × Std.Usize)
@@ -276,22 +304,21 @@ def codec.decode_frame_loop1
         | core.result.Result.Ok p =>
           let (n, j) := p
           let passes1 ← alloc.vec.Vec.push passes n
-          codec.decode_frame_loop1 bytes j passes1 failed error_at
+          codec.decode_frame_loop bytes j passes1 failed error_at
         | core.result.Result.Err e =>
-          codec.decode_frame_loop1 bytes i passes true e.at
+          codec.decode_frame_loop bytes i passes true e.at
       else ok (i, passes, failed, error_at)
     else ok (i, passes, failed, error_at)
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::decode_frame]:
-    Source: 'src/codec.rs', lines 125:0-161:1
+    Source: 'src/codec.rs', lines 146:0-177:1
     Visibility: public -/
 def codec.decode_frame
   (bytes : Slice Std.U8) (start : Std.Usize) :
   Result (core.result.Result (codec.RawFrame × Std.Usize) codec.DecodeError)
   := do
-  let (i, step_id) ←
-    codec.decode_frame_loop0 bytes start (alloc.vec.Vec.new Std.U8)
+  let (step_id, i) ← codec.read_run bytes start false
   let i1 := alloc.vec.Vec.len step_id
   if i1 = 0#usize
   then
@@ -305,7 +332,7 @@ def codec.decode_frame
         { «at» := start, expected := codec.Expected.StepId })
     else
       let (i3, passes, failed, error_at) ←
-        codec.decode_frame_loop1 bytes i (alloc.vec.Vec.new Std.U32) false
+        codec.decode_frame_loop bytes i (alloc.vec.Vec.new Std.U32) false
           0#usize
       if failed
       then
@@ -313,69 +340,27 @@ def codec.decode_frame
           { «at» := error_at, expected := codec.Expected.Number })
       else ok (core.result.Result.Ok ({ step_id, passes }, i3))
 
-/-- [runtara_durable_keys::codec::encode_record]: loop 0:
-    Source: 'src/codec.rs', lines 165:4-168:5
-    Visibility: public -/
-@[rust_loop]
-def codec.encode_record_loop
-  (record : codec.RawRecord) (out : alloc.vec.Vec Std.U8) (i : Std.Usize) :
-  Result ((Option Std.U32) × (alloc.vec.Vec Std.U8))
-  := do
-  let i1 := alloc.vec.Vec.len record.letters
-  if i < i1
-  then
-    let i2 ←
-      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U8)
-        record.letters i
-    let out1 ← alloc.vec.Vec.push out i2
-    let i3 ← i + 1#usize
-    codec.encode_record_loop record out1 i3
-  else ok (record.number, out)
-partial_fixpoint
-
 /-- [runtara_durable_keys::codec::encode_record]:
-    Source: 'src/codec.rs', lines 163:0-172:1
+    Source: 'src/codec.rs', lines 179:0-184:1
     Visibility: public -/
 def codec.encode_record
   (record : codec.RawRecord) (out : alloc.vec.Vec Std.U8) :
   Result (alloc.vec.Vec Std.U8)
   := do
-  let (o, out1) ← codec.encode_record_loop record out 0#usize
-  match o with
+  let s := alloc.vec.Vec.deref record.letters
+  let out1 ← codec.push_all s out
+  match record.number with
   | none => ok out1
   | some n => codec.encode_u32 n out1
 
-/-- [runtara_durable_keys::codec::decode_record]: loop 0:
-    Source: 'src/codec.rs', lines 178:4-181:5
-    Visibility: public -/
-@[rust_loop]
-def codec.decode_record_loop
-  (bytes : Slice Std.U8) (i : Std.Usize) (letters : alloc.vec.Vec Std.U8) :
-  Result (Std.Usize × (alloc.vec.Vec Std.U8))
-  := do
-  let i1 := Slice.len bytes
-  if i < i1
-  then
-    let i2 ← Slice.index_usize bytes i
-    let b ← codec.is_lower i2
-    if b
-    then
-      let letters1 ← alloc.vec.Vec.push letters i2
-      let i3 ← i + 1#usize
-      codec.decode_record_loop bytes i3 letters1
-    else ok (i, letters)
-  else ok (i, letters)
-partial_fixpoint
-
 /-- [runtara_durable_keys::codec::decode_record]:
-    Source: 'src/codec.rs', lines 175:0-208:1
+    Source: 'src/codec.rs', lines 187:0-215:1
     Visibility: public -/
 def codec.decode_record
   (bytes : Slice Std.U8) (start : Std.Usize) :
   Result (core.result.Result (codec.RawRecord × Std.Usize) codec.DecodeError)
   := do
-  let (i, letters) ←
-    codec.decode_record_loop bytes start (alloc.vec.Vec.new Std.U8)
+  let (letters, i) ← codec.read_run bytes start true
   let i1 := alloc.vec.Vec.len letters
   if i1 = 0#usize
   then
@@ -399,7 +384,7 @@ def codec.decode_record
     else ok (core.result.Result.Ok ({ letters, number := none }, i))
 
 /-- [runtara_durable_keys::codec::encode_path]: loop 0:
-    Source: 'src/codec.rs', lines 213:4-219:5
+    Source: 'src/codec.rs', lines 220:4-226:5
     Visibility: public -/
 @[rust_loop]
 def codec.encode_path_loop
@@ -421,7 +406,7 @@ def codec.encode_path_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::encode_path]:
-    Source: 'src/codec.rs', lines 211:0-220:1
+    Source: 'src/codec.rs', lines 218:0-227:1
     Visibility: public -/
 @[reducible]
 def codec.encode_path
@@ -431,7 +416,7 @@ def codec.encode_path
   codec.encode_path_loop frames out 0#usize
 
 /-- [runtara_durable_keys::codec::encode]:
-    Source: 'src/codec.rs', lines 223:0-231:1
+    Source: 'src/codec.rs', lines 230:0-238:1
     Visibility: public -/
 def codec.encode (key : codec.RawKey) : Result (alloc.vec.Vec Std.U8) := do
   let s := alloc.vec.Vec.deref key.frames
@@ -443,7 +428,7 @@ def codec.encode (key : codec.RawKey) : Result (alloc.vec.Vec Std.U8) := do
     codec.encode_record record out1
 
 /-- [runtara_durable_keys::codec::decode]: loop 0:
-    Source: 'src/codec.rs', lines 244:8-260:9
+    Source: 'src/codec.rs', lines 251:8-267:9
     Visibility: public -/
 @[rust_loop]
 def codec.decode_loop
@@ -479,7 +464,7 @@ def codec.decode_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::codec::decode]:
-    Source: 'src/codec.rs', lines 234:0-290:1
+    Source: 'src/codec.rs', lines 241:0-297:1
     Visibility: public -/
 def codec.decode
   (bytes : Slice Std.U8) :

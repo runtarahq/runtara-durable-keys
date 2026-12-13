@@ -58,6 +58,12 @@ theorem lowFirst_length_le {m k : Nat} (h : m < 10 ^ k) : (lowFirst m).length �
       have := ih this
       agrind
 
+/-- A `u32` has at most ten digits. -/
+theorem dec_length_le (n : Std.U32) : (dec n.val).length ≤ 10 := by
+  have : (lowFirst (n.val / 10)).length ≤ 9 :=
+    lowFirst_length_le (by have := n.hBounds; simp at this; agrind)
+  rw [dec_eq]; simp; agrind
+
 /-! # Writing a number -/
 
 attribute [-step] UScalar.cast.step_spec
@@ -84,7 +90,7 @@ decreasing_by agrind
 
 @[step]
 theorem encode_u32_loop1.spec (out digits : alloc.vec.Vec Std.U8) (i : Std.Usize)
-    (hi : i.val ≤ digits.length) (h : out.length + i.val < Usize.max) :
+    (hi : i.val ≤ digits.length) (h : out.length + i.val ≤ Usize.max) :
     codec.encode_u32_loop1 out digits i ⦃ o =>
       vals o.val = vals out.val ++ (vals (digits.val.take i.val)).reverse ⦄ := by
   unfold codec.encode_u32_loop1
@@ -107,10 +113,12 @@ decreasing_by agrind
 /-- `encode_u32` writes the decimal digits of `n` after `out`. -/
 @[step]
 theorem encode_u32.spec (n : Std.U32) (out : alloc.vec.Vec Std.U8)
-    (h : out.length + 10 < Usize.max) :
+    (h : out.length + (dec n.val).length ≤ Usize.max) :
     codec.encode_u32 n out ⦃ o => vals o.val = vals out.val ++ ascii (dec n.val) ⦄ := by
   have hlen : (lowFirst (n.val / 10)).length ≤ 9 :=
     lowFirst_length_le (by have := n.hBounds; simp at this; agrind)
+  have hdl : (dec n.val).length = (lowFirst (n.val / 10)).length + 1 := by
+    rw [dec_eq]; simp
   unfold codec.encode_u32
   step*
   · have hd1 : vals digits1.val = ascii (n.val % 10 :: lowFirst (n.val / 10)) := by
@@ -370,7 +378,8 @@ theorem u32_round_trip (n : Std.U32) (out : alloc.vec.Vec Std.U8) (rest : List S
       ∀ (bytes : Slice Std.U8) (start : Std.Usize),
         bytes.val = o.val ++ rest → start.val = out.length →
         codec.decode_u32 bytes start ⦃ r => ∃ i : Std.Usize, r = .Ok (n, i) ∧ i.val = o.length ⦄ ⦄ := by
-  apply WP.spec_mono (encode_u32.spec n out h)
+  have hdl : (dec n.val).length ≤ 10 := dec_length_le n
+  apply WP.spec_mono (encode_u32.spec n out (by agrind))
   intro o ho bytes start hbytes hs
   have hb : vals bytes.val = vals out.val ++ ascii (dec n.val) ++ vals rest := by
     rw [hbytes, vals_append, ho]
@@ -391,5 +400,206 @@ theorem u32_text_round_trip (n : Std.U32) :
     (by simp [NoDigit, vals]))
   intro o ho
   exact ho o.slice 0#usize (by simp [alloc.vec.Vec.val]) (by simp)
+
+/-! # Whatever is read is a number's text -/
+
+theorem value_cons_pos (d : Nat) (ds : List Nat) (h : d ≠ 0) : value (d :: ds) ≠ 0 := by
+  have := foldl_digits_ge ds d
+  simp only [value, List.foldl_cons]
+  agrind
+
+/-- Digits with no leading zero, or `0` alone, are `dec` of their value. -/
+theorem dec_value (ds : List Nat) (hne : ds ≠ []) (hd : ∀ d ∈ ds, d < 10)
+    (hc : ds.head hne ≠ 0 ∨ ds.length = 1) : dec (value ds) = ds := by
+  induction ds using List.reverseRecOn with
+  | nil => contradiction
+  | append_singleton ds d ih =>
+    have hd10 : d < 10 := hd d (by simp)
+    by_cases hds : ds = []
+    · subst hds
+      simp only [List.nil_append, value, List.foldl_cons, List.foldl_nil]
+      rw [dec]; simp; agrind
+    · have hh : ds.head hds ≠ 0 := by
+        rcases hc with hc | hc
+        · rwa [List.head_append_of_ne_nil hds] at hc
+        · simp at hc; agrind
+      have hpos : value ds ≠ 0 := by
+        obtain ⟨x, xs, rfl⟩ := List.exists_cons_of_ne_nil hds
+        exact value_cons_pos x xs (by simpa using hh)
+      rw [value_snoc, dec]
+      have hge : ¬ value ds * 10 + d < 10 := by agrind
+      simp only [hge, ite_false]
+      have h1 : (value ds * 10 + d) / 10 = value ds := by agrind
+      have h2 : (value ds * 10 + d) % 10 = d := by agrind
+      rw [h1, h2, ih hds (fun x hx => hd x (by simp [hx])) (Or.inl hh)]
+
+/-- The bytes from `a` up to `b`. -/
+def seg (l : List Nat) (a b : Nat) : List Nat := (l.drop a).take (b - a)
+
+def IsDig (b : Nat) : Prop := 48 ≤ b ∧ b ≤ 57
+
+instance : DecidablePred IsDig := fun b => by unfold IsDig; infer_instance
+
+theorem seg_nil (l : List Nat) (a : Nat) : seg l a a = [] := by simp [seg]
+
+theorem seg_cons (l : List Nat) (a b : Nat) (h : a < b) (hb : b ≤ l.length) :
+    seg l a b = l[a]! :: seg l (a + 1) b := by
+  simp only [seg]
+  have ha : a < l.length := by agrind
+  rw [show b - a = (b - (a + 1)) + 1 by agrind, List.drop_eq_getElem_cons ha,
+    List.take_succ_cons, List.getElem!_eq_getElem?_getD]
+  simp [ha]
+
+/-- The general spec of the digit-reading loop: it stops at the first byte that is no digit,
+and where it never overflowed, holds the value of the digits read. -/
+theorem decode_u32_loop.sound (bytes : Slice Std.U8) (i : Std.Usize) (n : Std.U64) (fits : Bool)
+    (hi : i.val ≤ bytes.length) (hn : n.val ≤ U32.max * 10 + 9) :
+    codec.decode_u32_loop bytes i n fits ⦃ r =>
+      i.val ≤ r.1.val ∧ r.1.val ≤ bytes.length ∧
+      (∀ j, i.val ≤ j → j < r.1.val → IsDig (vals bytes.val)[j]!) ∧
+      (r.1.val < bytes.length → ¬ IsDig (vals bytes.val)[r.1.val]!) ∧
+      (r.2.2 = true → fits = true ∧
+        r.2.1.val = (seg (vals bytes.val) i.val r.1.val).foldl (fun a d => a * 10 + (d - 48)) n.val) ⦄ := by
+  unfold codec.decode_u32_loop
+  step*
+  · simp [U32.rMax, U64.max, U64.numBits]
+  · have hlt : i.val < bytes.val.length := by simp at *; agrind
+    have hiv : (vals bytes.val)[i.val]! = i2.val := by rw [i2_post]; simp [vals, hlt]
+    have hdig : IsDig i2.val := by unfold IsDig; rwa [← b_post]
+    have hseg : ∀ e : Nat, i.val < e → e ≤ bytes.length →
+        seg (vals bytes.val) i.val e = i2.val :: seg (vals bytes.val) (i.val + 1) e := by
+      intro e he1 he2
+      rw [seg_cons _ _ _ he1 (by simp [vals]; agrind), hiv]
+    by_cases hgt : n > i3
+    · simp only [hgt, ite_true]
+      step*
+    · simp only [hgt, ite_false]
+      step*
+      · have : i3.val = 4294967295 := by rw [i3_post]; rfl
+        unfold IsDig at hdig
+        scalar_tac
+      refine ⟨by agrind, r_post1, ?_, r_post3, ?_⟩
+      · intro j hj1 hj2
+        by_cases hj : j = i.val
+        · subst hj; rw [hiv]; exact hdig
+        · exact r_post2 j (by agrind) hj2
+      · intro hr
+        obtain ⟨hf, hv⟩ := r_post4 hr
+        refine ⟨hf, ?_⟩
+        rw [hv, hseg r.1 (by agrind) r_post1, i4_post]
+        simp only [List.foldl_cons]
+        unfold IsDig at hdig
+        agrind
+  · have hnd : ¬ IsDig ((vals bytes.val)[i.val]!) := by
+      have hlt : i.val < bytes.val.length := by simp at *; agrind
+      have : (vals bytes.val)[i.val]! = i2.val := by rw [i2_post]; simp [vals, hlt]
+      rw [this]; unfold IsDig; rwa [← b_post]
+    exact ⟨le_refl _, hi, fun j h1 h2 => absurd h2 (by agrind), fun _ => hnd,
+      fun hf => ⟨hf, by simp [seg_nil]⟩⟩
+  · have hge : ¬ i.val < bytes.length := by simp at *; agrind
+    exact ⟨le_refl _, hi, fun j h1 h2 => absurd h2 (by agrind), fun h => absurd h hge,
+      fun hf => ⟨hf, by simp [seg_nil]⟩⟩
+termination_by bytes.length - i.val
+decreasing_by
+  · scalar_tac
+  · scalar_tac
+
+theorem seg_length (l : List Nat) (a b : Nat) (h : b ≤ l.length) : (seg l a b).length = b - a := by
+  simp [seg]; agrind
+
+theorem seg_getElem (l : List Nat) (a b k : Nat) (h : k < (seg l a b).length) :
+    (seg l a b)[k] = l[a + k]! := by
+  simp only [seg, List.getElem_take, List.getElem_drop]
+  have : a + k < l.length := by simp [seg] at h; agrind
+  simp [this]
+
+theorem seg_forall (l : List Nat) (a b : Nat) (P : Nat → Prop) (hb : b ≤ l.length)
+    (h : ∀ j, a ≤ j → j < b → P l[j]!) : ∀ x ∈ seg l a b, P x := by
+  intro x hx
+  obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.mp hx
+  rw [seg_getElem]
+  have := seg_length l a b hb
+  exact h (a + k) (by agrind) (by agrind)
+
+/-- Digit bytes with no leading `0`, or a lone `0`, are the text of the number they write. -/
+theorem seg_number (L : List Nat) (a b : Nat) (hab : a < b) (hb : b ≤ L.length)
+    (hd : ∀ j, a ≤ j → j < b → IsDig L[j]!) (hc : L[a]! ≠ 48 ∨ b = a + 1) :
+    seg L a b = ascii (dec ((seg L a b).foldl (fun x d => x * 10 + (d - 48)) 0)) := by
+  have hall := seg_forall L a b IsDig hb hd
+  have hlen := seg_length L a b hb
+  set S := seg L a b with hS
+  have hS' : S = ascii (S.map (· - 48)) := by
+    simp only [ascii, List.map_map]
+    conv_lhs => rw [← List.map_id S]
+    apply List.map_congr_left
+    intro x hx
+    have := hall x hx
+    unfold IsDig at this
+    simp; agrind
+  have hfold : S.foldl (fun x d => x * 10 + (d - 48)) 0 = value (S.map (· - 48)) := by
+    simp [value, List.foldl_map]
+  have hne : S.map (· - 48) ≠ [] := by
+    intro h; have := congrArg List.length h; simp at this; agrind
+  rw [hfold, dec_value (S.map (· - 48)) hne]
+  · exact hS'
+  · intro d hd'
+    obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hd'
+    have := hall x hx; unfold IsDig at this; agrind
+  · rcases hc with hc | hc
+    · left
+      have h0 : 0 < S.length := by agrind
+      rw [List.head_map]
+      have : S.head (by intro h; simp [h] at h0) = L[a]! := by
+        rw [List.head_eq_getElem, seg_getElem]; simp
+      rw [this]
+      have := hd a (le_refl _) hab
+      unfold IsDig at this
+      agrind
+    · right; simp; agrind
+
+/-- Whatever `decode_u32` reads is the text of the number it gives, and no digit follows. -/
+theorem decode_u32.sound (bytes : Slice Std.U8) (start : Std.Usize) (hs : start.val ≤ bytes.length) :
+    codec.decode_u32 bytes start ⦃ r => ∀ (n : Std.U32) (i : Std.Usize), r = .Ok (n, i) →
+      start.val < i.val ∧ i.val ≤ bytes.length ∧
+      seg (vals bytes.val) start.val i.val = ascii (dec n.val) ∧
+      (i.val < bytes.length → ¬ IsDig (vals bytes.val)[i.val]!) ⦄ := by
+  unfold codec.decode_u32
+  step with decode_u32_loop.sound bytes start 0#u64 true hs (by simp) as ⟨i, m, fits, h1, h2, h3, h4, h5⟩
+  step*
+  · simp [U32.rMax, U64.max, U64.numBits]
+  · have : i1.val = 4294967295 := by rw [i1_post]; rfl
+    scalar_tac
+  · -- a lone `0`
+    intro n' i' h
+    simp only [core.result.Result.Ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    have hne : i ≠ start := by assumption
+    have hlt : start.val < i.val := by
+      have : i.val ≠ start.val := fun h => hne (UScalar.eq_of_val_eq h)
+      agrind
+    have hi1 : i.val = start.val + 1 := by scalar_tac
+    refine ⟨hlt, h2, ?_, h4⟩
+    rw [i4_post, h5 (by assumption)]
+    exact seg_number _ _ _ hlt (by simpa [vals] using h2) h3 (Or.inr hi1)
+  · have : i1.val = 4294967295 := by rw [i1_post]; rfl
+    scalar_tac
+  · -- no leading `0`
+    intro n' i' h
+    simp only [core.result.Result.Ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    have hne : i ≠ start := by assumption
+    have hlt : start.val < i.val := by
+      have : i.val ≠ start.val := fun h => hne (UScalar.eq_of_val_eq h)
+      agrind
+    have hst : start.val < bytes.val.length := by simp at h2; agrind
+    have hv : (vals bytes.val)[start.val]! = i2.val := by rw [i2_post]; simp [vals, hst]
+    have h48 : i2.val ≠ 48 := by
+      intro h
+      apply (‹¬ i2 = 48#u8›)
+      apply UScalar.eq_of_val_eq
+      simp [h]
+    refine ⟨hlt, h2, ?_, h4⟩
+    rw [i4_post, h5 (by assumption)]
+    exact seg_number _ _ _ hlt (by simpa [vals] using h2) h3 (Or.inl (by rw [hv]; exact h48))
 
 end runtara_durable_keys

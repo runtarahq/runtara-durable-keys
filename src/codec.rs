@@ -107,12 +107,33 @@ pub fn decode_u32(bytes: &[u8], start: usize) -> Result<(u32, usize), DecodeErro
     }
 }
 
-pub fn encode_frame(frame: &RawFrame, out: &mut Vec<u8>) {
+/// Write the bytes of `src`.
+pub fn push_all(src: &[u8], out: &mut Vec<u8>) {
     let mut i = 0;
-    while i < frame.step_id.len() {
-        out.push(frame.step_id[i]);
+    while i < src.len() {
+        out.push(src[i]);
         i += 1;
     }
+}
+
+/// Whether `b` is in a run: a record's letters where `letters`, else a step ID's bytes.
+pub fn in_run(letters: bool, b: u8) -> bool {
+    if letters { is_lower(b) } else { is_id_byte(b) }
+}
+
+/// Read the longest run at `start` (see [`in_run`]): its bytes, and where it ends.
+pub fn read_run(bytes: &[u8], start: usize, letters: bool) -> (Vec<u8>, usize) {
+    let mut i = start;
+    let mut run: Vec<u8> = Vec::new();
+    while i < bytes.len() && in_run(letters, bytes[i]) {
+        run.push(bytes[i]);
+        i += 1;
+    }
+    (run, i)
+}
+
+pub fn encode_frame(frame: &RawFrame, out: &mut Vec<u8>) {
+    push_all(&frame.step_id, out);
     let mut j = 0;
     while j < frame.passes.len() {
         out.push(b'~');
@@ -123,12 +144,7 @@ pub fn encode_frame(frame: &RawFrame, out: &mut Vec<u8>) {
 
 /// Read the frame at `start`: a step ID and its passes, and where it ends.
 pub fn decode_frame(bytes: &[u8], start: usize) -> Result<(RawFrame, usize), DecodeError> {
-    let mut i = start;
-    let mut step_id: Vec<u8> = Vec::new();
-    while i < bytes.len() && is_id_byte(bytes[i]) {
-        step_id.push(bytes[i]);
-        i += 1;
-    }
+    let (step_id, mut i) = read_run(bytes, start, false);
     if step_id.len() == 0 || step_id.len() > MAX_STEP_ID {
         return Err(DecodeError {
             at: start,
@@ -161,11 +177,7 @@ pub fn decode_frame(bytes: &[u8], start: usize) -> Result<(RawFrame, usize), Dec
 }
 
 pub fn encode_record(record: &RawRecord, out: &mut Vec<u8>) {
-    let mut i = 0;
-    while i < record.letters.len() {
-        out.push(record.letters[i]);
-        i += 1;
-    }
+    push_all(&record.letters, out);
     if let Some(n) = record.number {
         encode_u32(n, out);
     }
@@ -173,12 +185,7 @@ pub fn encode_record(record: &RawRecord, out: &mut Vec<u8>) {
 
 /// Read the record at `start`: lowercase letters, then a number or none.
 pub fn decode_record(bytes: &[u8], start: usize) -> Result<(RawRecord, usize), DecodeError> {
-    let mut i = start;
-    let mut letters: Vec<u8> = Vec::new();
-    while i < bytes.len() && is_lower(bytes[i]) {
-        letters.push(bytes[i]);
-        i += 1;
-    }
+    let (letters, i) = read_run(bytes, start, true);
     if letters.len() == 0 {
         return Err(DecodeError {
             at: start,
