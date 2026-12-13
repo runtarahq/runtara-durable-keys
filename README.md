@@ -27,9 +27,16 @@ cargo test
 
 ## Verification
 
-A key's text is written and read by `src/codec.rs`, which [Aeneas](https://github.com/AeneasVerif/aeneas) translates to Lean (`proofs/Codec/Types.lean`, `proofs/Codec/Funs.lean`). The proofs in `proofs/Codec/Proofs.lean` are about that translation, so they are about the code that runs. `Key`'s `Display` and `parse` call the codec.
+A key's text is written and read by `src/codec.rs`, and a place's key is made from the tables by `src/places.rs`. [Aeneas](https://github.com/AeneasVerif/aeneas) translates both to Lean (`proofs/Codec/Types.lean`, `proofs/Codec/Funs.lean`), and the proofs in `proofs/Codec/` are about that translation, so they are about the code that runs. `Key`'s `Display`, `parse`, `group_key`, `site_key` and `check_tables` call these modules.
 
-Proved so far: a number reads back as itself. `encode_u32` appends the decimal digits of `n` (`u32_round_trip`, `encode_u32.spec`), and `decode_u32` reads them back to `n` and the position after them, when a byte that is no digit, or the end, follows (`decode_u32.spec`). The proofs use Lean's standard axioms only.
+Proved, with Lean's standard axioms only:
+
+- `key_round_trip` (`Key.lean`): `encode` writes a well-formed key's text, and `decode` reads exactly that key back.
+- `key_one_text` (`Key.lean`): whatever `decode` accepts is a well-formed key, and `encode` writes exactly the bytes it was read from, so no two texts give one key.
+- `places_have_keys_of_their_own` (`Places.lean`): for tables `check_tables` passes, two groups' keys are equal only for one group, one record and paths that agree at every pass; two sites' keys only for one site and such paths; and no group's key is a site's. Paths may differ only in the numbers of parallel bodies, which are left out of keys because each body is a step of its own.
+- `u32_round_trip` (`Proofs.lean`): the number codec on its own.
+
+The step ID rule and the record kinds are checked in `src/lib.rs`, around the verified modules, and are not part of the proofs.
 
 To check them:
 
