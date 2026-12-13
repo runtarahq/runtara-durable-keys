@@ -40,18 +40,28 @@
 //! The compiler gives every step a group, and every effect call a site. A hook is called
 //! with a place: a group's or a site's id, and a path with one entry for each loop,
 //! mapping form and parallel form around it, outermost first. The program's tables say,
-//! for each group, its step ID, the group around it (`parent`), and for each entry of its
-//! path the group whose form counts that entry. They say, for each site, the innermost
-//! group around it. [`group_key`] and [`site_key`] read them through [`Tables`].
+//! for each group, its step ID and the group around it (`parent`). For each group and each
+//! site, they say what each entry of its path is: an [`Entry`]. [`group_key`] and
+//! [`site_key`] read them through [`Tables`].
 //!
 //! - The frames are the steps around the place, outermost first, from the parent chain.
-//! - Each entry of the path is a pass of the step that counts it, in the order met.
-//! - An entry past the end of the innermost group's own path is counted by that group:
-//!   a site on pass 3 of its step's loop is `step~3_e7`.
-//! - An entry no step counts is left out. Only a parallel form outside every step makes
-//!   one. Each of its bodies runs once and holds steps of its own, so their IDs tell them
-//!   apart.
-//! - A group's own result has no record. A site's outcome is the record `e<site>`.
+//! - An [`Entry::Pass`] is a pass of the step that counts it, always a step around the
+//!   place: a loop or a mapping form is always some step's. A site on pass 3 of its step's
+//!   loop is `step~3_e7`.
+//! - An [`Entry::Branch`] is left out. A parallel form's body is always a step of its own,
+//!   named after the body (in Runtara Lisp, the future's binding), directly inside it: the
+//!   futures `orders` and `customers` of step `x` are `x.orders` and `x.customers`. Their
+//!   names tell the bodies apart, so reordering them changes no key.
+//! - Nothing is guessed. A group's path is its parent's, then passes of the parent's loops,
+//!   then at most the parallel body it is the step of. A site's is its group's, then passes
+//!   of the group's loops. A hook's path has exactly the place's entries. Tables that break
+//!   this are refused.
+//! - A group's own result has no record. A site's outcome is the record `e<ordinal>`, and
+//!   only a site's.
+//!
+//! [`check_tables`] checks a program's tables whole: the above for every group and site,
+//! and that steps directly inside one group have distinct IDs and sites inside one group
+//! distinct ordinals. Tables that pass give every place a key of its own.
 //!
 //! A key names steps by ID. The only numbers in it are passes and the effect site, so the
 //! same step at the same place has the same keys in a new version of the workflow.
@@ -68,6 +78,9 @@
 
 use std::fmt;
 use std::str::FromStr;
+
+pub mod codec;
+pub mod places;
 
 /// The longest step ID, in characters.
 pub const MAX_STEP_ID_LEN: usize = 64;
@@ -137,17 +150,20 @@ fn allowed(c: char) -> bool {
 }
 
 /// Check a step ID: `a-z`, `0-9` and `-`, 1 to [`MAX_STEP_ID_LEN`] characters.
+///
+/// Whether it is one is decided by [`places::valid_step_id`], which is verified; only the
+/// reason it is not is worked out here.
 pub fn validate_step_id(id: &str) -> Result<(), StepIdError> {
+    if places::valid_step_id(id.as_bytes()) {
+        return Ok(());
+    }
     if id.is_empty() {
         return Err(StepIdError::Empty);
     }
     if let Some((at, found)) = id.char_indices().find(|(_, c)| !allowed(*c)) {
         return Err(StepIdError::Character { at, found });
     }
-    if id.len() > MAX_STEP_ID_LEN {
-        return Err(StepIdError::TooLong(id.len()));
-    }
-    Ok(())
+    Err(StepIdError::TooLong(id.len()))
 }
 
 /// A name made into a step ID: lowercased, each run of other characters made one `-`, a
@@ -293,13 +309,25 @@ impl Record {
     }
 }
 
+impl Record {
+    fn raw(self) -> codec::RawRecord {
+        codec::RawRecord {
+            letters: self.kind.letters().as_bytes().to_vec(),
+            number: self.number,
+        }
+    }
+}
+
+/// Text the codec wrote: only the key's characters, which are ASCII.
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).expect("a key's text is ASCII")
+}
+
 impl fmt::Display for Record {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.kind.letters())?;
-        match self.number {
-            Some(n) => write!(f, "{n}"),
-            None => Ok(()),
-        }
+        let mut out = Vec::new();
+        codec::encode_record(&self.raw(), &mut out);
+        f.write_str(&text(out))
     }
 }
 
@@ -324,15 +352,20 @@ impl Frame {
     pub fn passes(&self) -> &[u32] {
         &self.passes
     }
+
+    fn raw(&self) -> codec::RawFrame {
+        codec::RawFrame {
+            step_id: self.step_id.as_bytes().to_vec(),
+            passes: self.passes.clone(),
+        }
+    }
 }
 
 impl fmt::Display for Frame {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.step_id)?;
-        for pass in &self.passes {
-            write!(f, "~{pass}")?;
-        }
-        Ok(())
+        let mut out = Vec::new();
+        codec::encode_frame(&self.raw(), &mut out);
+        f.write_str(&text(out))
     }
 }
 
@@ -365,30 +398,22 @@ impl Key {
     /// The key without its record: the frames, as text. Empty for a record outside every
     /// step.
     pub fn frame_path(&self) -> String {
-        use std::fmt::Write;
-        let mut path = String::new();
-        for (i, frame) in self.frames.iter().enumerate() {
-            if i > 0 {
-                path.push('.');
-            }
-            let _ = write!(path, "{frame}");
+        let mut out = Vec::new();
+        codec::encode_path(&self.raw().frames, &mut out);
+        text(out)
+    }
+
+    fn raw(&self) -> codec::RawKey {
+        codec::RawKey {
+            frames: self.frames.iter().map(Frame::raw).collect(),
+            record: self.record.map(Record::raw),
         }
-        path
     }
 }
 
 impl fmt::Display for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, frame) in self.frames.iter().enumerate() {
-            if i > 0 {
-                f.write_str(".")?;
-            }
-            write!(f, "{frame}")?;
-        }
-        match self.record {
-            Some(record) => write!(f, "_{record}"),
-            None => Ok(()),
-        }
+        f.write_str(&text(codec::encode(&self.raw())))
     }
 }
 
@@ -400,51 +425,60 @@ impl FromStr for Key {
     }
 }
 
-/// A number as a key writes it: digits, with no leading zero unless it is `0`.
-fn number(text: &str, what: &str) -> Result<u32, KeyError> {
-    let canonical = !text.is_empty()
-        && text.bytes().all(|b| b.is_ascii_digit())
-        && (text == "0" || !text.starts_with('0'));
-    canonical
-        .then(|| text.parse().ok())
-        .flatten()
-        .ok_or_else(|| KeyError::Syntax(format!("`{text}` is not a {what}")))
+/// Read a key from its text. The text is read by [`codec::decode`]; the step ID rule and the
+/// record kinds are checked here.
+pub fn parse(text: &str) -> Result<Key, KeyError> {
+    let raw = codec::decode(text.as_bytes()).map_err(|e| {
+        let expected = match e.expected {
+            codec::Expected::StepId => "a step ID",
+            codec::Expected::Number => "a number with no leading zero, at most 4294967295",
+            codec::Expected::Letters => "a record's letters",
+            codec::Expected::End => "`.`, `_` or the end",
+            codec::Expected::Something => "a frame or a record",
+        };
+        KeyError::Syntax(format!("expected {expected} at byte {}", e.at))
+    })?;
+    key_of(raw)
 }
 
-/// Read a key from its text.
-pub fn parse(text: &str) -> Result<Key, KeyError> {
-    let (path, record) = match text.split_once('_') {
-        Some((path, record)) => (path, Some(record)),
-        None => (text, None),
-    };
-    let mut frames = Vec::new();
-    if !path.is_empty() {
-        for frame in path.split('.') {
-            let mut parts = frame.split('~');
-            let step_id = parts.next().unwrap_or_default();
-            let passes = parts
-                .map(|pass| number(pass, "pass"))
-                .collect::<Result<_, _>>()?;
-            frames.push(Frame::new(step_id, passes)?);
-        }
-    }
-    let record = match record {
+/// A key of the codec's: its step IDs checked against the rule, its record against the kinds.
+fn key_of(raw: codec::RawKey) -> Result<Key, KeyError> {
+    let frames = raw
+        .frames
+        .into_iter()
+        .map(|frame| Frame::new(text_of(frame.step_id)?, frame.passes))
+        .collect::<Result<Vec<_>, _>>()?;
+    let record = match raw.record {
         Some(record) => {
-            let letters = record.bytes().take_while(u8::is_ascii_lowercase).count();
-            let kind = Kind::from_letters(&record[..letters]).ok_or_else(|| {
-                KeyError::Syntax(format!("`{record}` is not a record of a known kind"))
-            })?;
-            let digits = &record[letters..];
-            let n = if digits.is_empty() {
-                None
-            } else {
-                Some(number(digits, "record number")?)
-            };
-            Some(Record::new(kind, n)?)
+            let letters = text_of(record.letters)?;
+            let kind = Kind::from_letters(&letters)
+                .ok_or_else(|| KeyError::Syntax(format!("`{letters}` is not a record kind")))?;
+            Some(Record::new(kind, record.number)?)
         }
         None => None,
     };
     Key::new(frames, record)
+}
+
+/// Bytes of a step ID or a record's letters, as text: refused where they are not ASCII.
+fn text_of(bytes: Vec<u8>) -> Result<String, KeyError> {
+    match String::from_utf8(bytes) {
+        Ok(text) if text.is_ascii() => Ok(text),
+        Ok(text) => Err(KeyError::StepId(StepIdError::Character {
+            at: text.find(|c: char| !c.is_ascii()).unwrap_or(0),
+            found: text.chars().find(|c| !c.is_ascii()).unwrap_or('?'),
+        })),
+        Err(_) => Err(KeyError::Syntax("bytes that are no text".to_string())),
+    }
+}
+
+/// What an entry of a path is: the form around a place that the entry numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Entry {
+    /// A loop or a mapping form, counted by this group: the step whose passes it numbers.
+    Pass(u32),
+    /// A body of a parallel form. Its number is left out of the key.
+    Branch,
 }
 
 /// What [`group_key`] and [`site_key`] need to know of a group.
@@ -453,18 +487,21 @@ pub struct Group<'a> {
     pub step_id: &'a str,
     /// The group this one is directly inside.
     pub parent: Option<u32>,
-    /// For each entry of the group's path, outermost first, the group whose form counts it.
-    /// `None` where no group is around that form.
-    pub path: &'a [Option<u32>],
+    /// What each entry of the path where the group is entered is, outermost first. A pass
+    /// is counted by a group around this one.
+    pub path: &'a [Entry],
 }
 
 /// What [`site_key`] needs to know of an effect site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Site {
+pub struct Site<'a> {
     /// The innermost group around the site, or `None` outside every group.
     pub group: Option<u32>,
     /// The site's 0-based ordinal within `group` (independent of sites in other groups).
     pub ordinal: u32,
+    /// What each entry of the site's path is, outermost first. A pass is counted by `group`
+    /// or a group around it.
+    pub path: &'a [Entry],
 }
 
 /// A program's site and group tables, as far as keys go.
@@ -472,80 +509,93 @@ pub trait Tables {
     /// The group with this id.
     fn group(&self, id: u32) -> Option<Group<'_>>;
     /// The site with this id, or `None` for no such site.
-    fn site(&self, site: u32) -> Option<Site>;
+    fn site(&self, site: u32) -> Option<Site<'_>>;
 }
 
-/// The frames at a place inside `innermost` (or outside every group), with `path`.
-fn frames(
-    innermost: Option<u32>,
-    path: &[u32],
-    tables: &impl Tables,
-) -> Result<Vec<Frame>, KeyError> {
-    let mut chain: Vec<(u32, Group<'_>)> = Vec::new();
-    let mut at = innermost;
-    while let Some(id) = at {
-        let group = tables
-            .group(id)
-            .ok_or_else(|| KeyError::Tables(format!("there is no group {id}")))?;
-        if chain.iter().any(|(seen, _)| *seen == id) {
-            return Err(KeyError::Tables(format!("group {id} is inside itself")));
+/// A program's tables in the form keys are made from: built once from [`Tables`], then read
+/// for every key. [`group_key`] and [`site_key`] are [`places`]', which is verified.
+pub struct KeyTables(places::RawTables);
+
+fn raw_entries(path: &[Entry]) -> Vec<places::RawEntry> {
+    path.iter()
+        .map(|entry| match *entry {
+            Entry::Pass(group) => places::RawEntry::Pass(group),
+            Entry::Branch => places::RawEntry::Branch,
+        })
+        .collect()
+}
+
+impl KeyTables {
+    /// The tables' groups and sites, from id 0 up to the first that is missing.
+    pub fn new(tables: &impl Tables) -> Self {
+        let groups = (0..)
+            .map_while(|id| tables.group(id))
+            .map(|group| places::RawGroup {
+                step_id: group.step_id.as_bytes().to_vec(),
+                parent: group.parent,
+                path: raw_entries(group.path),
+            })
+            .collect();
+        let sites = (0..)
+            .map_while(|id| tables.site(id))
+            .map(|site| places::RawSite {
+                group: site.group,
+                ordinal: site.ordinal,
+                path: raw_entries(site.path),
+            })
+            .collect();
+        Self(places::RawTables { groups, sites })
+    }
+}
+
+fn place_error(error: places::PlaceError) -> KeyError {
+    KeyError::Tables(
+        match error {
+            places::PlaceError::NoGroup => "a group they do not have",
+            places::PlaceError::Cycle => "a group inside itself",
+            places::PlaceError::NoSite => "a site they do not have",
+            places::PlaceError::Nesting => "a path that does not nest in the paths around it",
+            places::PlaceError::PathLength => "a path of more or fewer entries than its place",
+            places::PlaceError::EffectRecord => {
+                "an effect's outcome asked of a group: it is a site's record"
+            }
         }
-        at = group.parent;
-        chain.push((id, group));
-    }
-    chain.reverse();
-    let owners = chain.last().map_or(&[][..], |(_, group)| group.path);
-    if path.len() < owners.len() {
-        return Err(KeyError::Tables(format!(
-            "a path of {} entries, where the group's has {}",
-            path.len(),
-            owners.len()
-        )));
-    }
-    let mut frames = chain
-        .iter()
-        .map(|(_, group)| Frame::new(group.step_id, Vec::new()))
-        .collect::<Result<Vec<_>, _>>()?;
-    for (i, entry) in path.iter().enumerate() {
-        // A group's own path is counted by the groups around it. Past its end, the entries
-        // are the innermost group's own forms'.
-        let (owner, around) = match owners.get(i) {
-            Some(owner) => (*owner, &chain[..chain.len() - 1]),
-            None => (innermost, &chain[..]),
-        };
-        let Some(owner) = owner else {
-            continue;
-        };
-        let frame = around
-            .iter()
-            .position(|(id, _)| *id == owner)
-            .ok_or_else(|| {
-                KeyError::Tables(format!("entry {i} is counted by group {owner}, not around"))
-            })?;
-        frames[frame].passes.push(*entry);
-    }
-    Ok(frames)
+        .to_string(),
+    )
 }
 
-/// The key of a group at `path`: its step's result, or `record` of that step.
+/// The key of a group at `path`: its step's result, or `record` of that step. An effect's
+/// outcome is a site's record, not a group's: [`site_key`].
 pub fn group_key(
     group: u32,
     path: &[u32],
-    tables: &impl Tables,
+    tables: &KeyTables,
     record: Option<Record>,
 ) -> Result<Key, KeyError> {
-    Key::new(frames(Some(group), path, tables)?, record)
+    places::group_key(&tables.0, group, path, record.map(Record::raw))
+        .map_err(place_error)
+        .and_then(key_of)
 }
 
 /// The key of an effect site's outcome at `path`.
-pub fn site_key(site: u32, path: &[u32], tables: &impl Tables) -> Result<Key, KeyError> {
-    let info = tables
-        .site(site)
-        .ok_or_else(|| KeyError::Tables(format!("there is no site {site}")))?;
-    Key::new(
-        frames(info.group, path, tables)?,
-        Some(Record::effect(info.ordinal)),
-    )
+pub fn site_key(site: u32, path: &[u32], tables: &KeyTables) -> Result<Key, KeyError> {
+    places::site_key(&tables.0, site, path)
+        .map_err(place_error)
+        .and_then(key_of)
+}
+
+/// Check a program's tables whole: every group's and site's place is described, steps
+/// directly inside one group have distinct IDs (each one a step ID), and sites inside one
+/// group distinct ordinals. Tables that pass give every place a key of its own: this is
+/// proved, of [`places::check_tables`], in `proofs/`.
+pub fn check_tables(tables: &KeyTables) -> Result<(), KeyError> {
+    if places::check_tables(&tables.0) {
+        Ok(())
+    } else {
+        Err(KeyError::Tables(
+            "they break a rule that gives every place a key of its own".to_string(),
+        ))
+    }
 }
 
 /// A range of keys: every key that starts with the prefix.
@@ -558,16 +608,13 @@ impl Prefix {
     }
 
     pub fn contains(&self, key: &str) -> bool {
-        key.starts_with(&self.0)
+        codec::starts_with(key.as_bytes(), self.0.as_bytes())
     }
 
     /// The first text past the range, in byte order: the prefix with its last byte, a
     /// separator, made the next one. For a range scan, `[as_str, end)`.
     pub fn end(&self) -> String {
-        let mut end = self.0.clone();
-        let last = end.pop().expect("a prefix ends in a separator");
-        end.push(char::from(last as u8 + 1));
-        end
+        text(codec::prefix_end(self.0.as_bytes()))
     }
 }
 
@@ -579,23 +626,22 @@ impl fmt::Display for Prefix {
 
 /// The records of the step at frame path `path`, beside its result: `X_`.
 pub fn own_records(path: &str) -> Prefix {
-    Prefix(format!("{path}_"))
+    Prefix(text(codec::prefix_with(path.as_bytes(), b'_')))
 }
 
 /// Everything inside the step at frame path `path`, on every pass: `X.` and `X~`.
 pub fn inside(path: &str) -> [Prefix; 2] {
-    [Prefix(format!("{path}.")), Prefix(format!("{path}~"))]
+    [
+        Prefix(text(codec::prefix_with(path.as_bytes(), b'.'))),
+        Prefix(text(codec::prefix_with(path.as_bytes(), b'~'))),
+    ]
 }
 
 /// Everything inside pass `pass` of the step at frame path `path`: `X~3.`, `X~3~` and
 /// `X~3_`.
 pub fn pass(path: &str, pass: u32) -> [Prefix; 3] {
-    let at = format!("{path}~{pass}");
-    [
-        Prefix(format!("{at}.")),
-        Prefix(format!("{at}~")),
-        Prefix(format!("{at}_")),
-    ]
+    let at = |sep| Prefix(text(codec::pass_prefix(path.as_bytes(), pass, sep)));
+    [at(b'.'), at(b'~'), at(b'_')]
 }
 
 #[cfg(test)]
