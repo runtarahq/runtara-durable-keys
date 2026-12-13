@@ -764,4 +764,467 @@ theorem encode.spec (k : codec.RawKey) (h : (encKey k).length ≤ Usize.max) :
     rw [ho, hout1, hk]
     simp [hout, encPath]
 
+theorem encPath_cons (f : codec.RawFrame) (gs : List codec.RawFrame) :
+    encPath (f :: gs) = encFrame f ++ sepFrames gs false := by
+  simp [encPath, sepFrames]
+
+/-- The frame loop reads back well-formed frames, joined by `.`, followed by what may end a path. -/
+theorem decode_loop.complete (bytes : Slice Std.U8) (pre tail : List Nat) (fs : List codec.RawFrame)
+    (i : Std.Usize) (acc : alloc.vec.Vec codec.RawFrame) (err : codec.DecodeError)
+    (hb : vals bytes.val = pre ++ encPath fs ++ tail) (hne : fs ≠ [])
+    (hwf : ∀ f ∈ fs, WfFrame f) (htail : ∀ b ∈ tail.head?, b = 95) (hi : i.val = pre.length)
+    (hacc : acc.length + (bytes.length - i.val) ≤ Usize.max) :
+    codec.decode_loop bytes i acc false err true ⦃ r =>
+      r.1.val = pre.length + (encPath fs).length ∧ r.2.1.val = acc.val ++ fs ∧ r.2.2.1 = false ⦄ := by
+  induction fs generalizing pre i acc with
+  | nil => contradiction
+  | cons f gs ih =>
+    have hb2 : vals bytes.val = pre ++ encFrame f ++ (sepFrames gs false ++ tail) := by
+      rw [hb, encPath_cons]; simp
+    have hlen := congrArg List.length hb2
+    simp [vals] at hlen
+    have hfl : 0 < (encFrame f).length := by
+      obtain ⟨h0, -, -⟩ := hwf f (by simp)
+      simp [encFrame, vals]; agrind
+    have hend : FrameEnd (sepFrames gs false ++ tail) := by
+      intro b hb3
+      cases gs with
+      | nil => simp [sepFrames] at hb3; right; exact htail b hb3
+      | cons g gs' => simp [sepFrames] at hb3; left; exact hb3
+    unfold codec.decode_loop
+    simp only [ite_true, Bool.false_eq_true, ite_false]
+    step with decode_frame.complete bytes pre (sepFrames gs false ++ tail) f i hb2
+      (hwf f (by simp)) hend hi as ⟨res, j, hres, hj⟩
+    subst hres
+    change (do
+        let frames1 ← alloc.vec.Vec.push acc f
+        if j < Slice.len bytes then do
+          let i2 ← Slice.index_usize bytes j
+          if i2 = 46#u8 then do
+            let i3 ← j + 1#usize
+            codec.decode_loop bytes i3 frames1 false err true
+          else codec.decode_loop bytes j frames1 false err false
+        else codec.decode_loop bytes j frames1 false err false) ⦃ r =>
+      r.1.val = pre.length + (encPath (f :: gs)).length ∧ r.2.1.val = acc.val ++ f :: gs ∧
+        r.2.2.1 = false ⦄
+    have hlt0 : i.val < bytes.val.length := by agrind
+    step as ⟨acc1, hacc1⟩
+    have hal : acc1.length = acc.length + 1 := by simp [hacc1]
+    cases gs with
+    | nil =>
+      have hjl : j.val = pre.length + (encPath [f]).length := by
+        rw [hj, hi]; simp [encPath, sepFrames]
+      have hdone : codec.decode_loop bytes j acc1 false err false ⦃ r =>
+          r.1.val = pre.length + (encPath [f]).length ∧ r.2.1.val = acc.val ++ [f] ∧
+          r.2.2.1 = false ⦄ := by
+        unfold codec.decode_loop
+        simp [hjl, hacc1]
+      split
+      · step as ⟨i2, i2_post⟩
+        split
+        · -- a `.` cannot follow the last frame
+          exfalso
+          rename_i h46
+          have hjlt : j.val < bytes.val.length := by simp at *; agrind
+          have hget := get_after pre (encFrame f) (sepFrames [] false ++ tail)
+          rw [← hb2, ← hi, ← hj, show sepFrames [] false = [] from rfl, List.nil_append] at hget
+          have hv : i2.val = 46 := by rw [h46]; rfl
+          rw [i2_post, ← vals_getElem! _ _ hjlt, hget] at hv
+          have ht : 0 < tail.length := by simp [sepFrames] at hlen; agrind
+          have := htail _ (getElem0_head? tail ht)
+          rw [hv] at this
+          exact absurd this (by decide)
+        · exact hdone
+      · exact hdone
+    | cons g gs' =>
+      have hsf : sepFrames (g :: gs') false = 46 :: encPath (g :: gs') := by
+        rw [sepFrames_false]; simp; rfl
+      have hpl := congrArg List.length hsf
+      simp only [List.length_cons] at hpl
+      have hjlt : j.val < bytes.val.length := by simp [hsf] at hlen; agrind
+      have hjl : j < bytes.len := by simp; agrind
+      simp only [hjl, ite_true]
+      step as ⟨i2, i2_post⟩
+      have h46 : i2 = 46#u8 := by
+        have hget := get_after pre (encFrame f) (sepFrames (g :: gs') false ++ tail)
+        rw [← hb2, ← hi, ← hj, hsf] at hget
+        have : i2.val = 46 := by rw [i2_post, ← vals_getElem! _ _ hjlt, hget]; simp
+        exact UScalar.eq_of_val_eq (by simp [this])
+      simp only [h46, ite_true]
+      step as ⟨i3, i3_post⟩
+      have hb3 : vals bytes.val = (pre ++ encFrame f ++ [46]) ++ encPath (g :: gs') ++ tail := by
+        rw [hb2, hsf]; simp
+      apply WP.spec_mono (ih (pre ++ encFrame f ++ [46]) i3 acc1 hb3 (by simp)
+        (fun x hx => hwf x (by simp_all)) (by simp [i3_post, hj, hi]; agrind)
+        (by rw [hal]; simp at hacc ⊢; agrind))
+      intro r ⟨h1, h2, h3⟩
+      refine ⟨?_, by simp [h2, hacc1], h3⟩
+      rw [h1]
+      simp [encPath, sepFrames]
+      agrind
+
+/-- Whatever the frame loop accepts is the text of well-formed frames, joined by `.`, and no `.`
+follows it. -/
+theorem decode_loop.sound (bytes : Slice Std.U8) (i : Std.Usize) (acc : alloc.vec.Vec codec.RawFrame)
+    (failed : Bool) (err : codec.DecodeError) (more : Bool) (hi : i.val ≤ bytes.length)
+    (hacc : acc.length + (bytes.length - i.val) ≤ Usize.max) :
+    codec.decode_loop bytes i acc failed err more ⦃ r => r.2.2.1 = false →
+      failed = false ∧ i.val ≤ r.1.val ∧ r.1.val ≤ bytes.length ∧
+      ∃ fs, r.2.1.val = acc.val ++ fs ∧ (∀ f ∈ fs, WfFrame f) ∧
+        (more = true → fs ≠ [] ∧ seg (vals bytes.val) i.val r.1.val = encPath fs ∧
+          (r.1.val < bytes.length → (vals bytes.val)[r.1.val]! ≠ 46)) ∧
+        (more = false → fs = [] ∧ r.1.val = i.val) ⦄ := by
+  -- the loop stops at once where it has no more to read
+  have hnow : ∀ (k : Std.Usize) (a : alloc.vec.Vec codec.RawFrame) (fl : Bool) (e : codec.DecodeError),
+      codec.decode_loop bytes k a fl e false = ok (k, a, fl, e) := by
+    intro k a fl e; unfold codec.decode_loop; simp
+  unfold codec.decode_loop
+  split
+  · rename_i hm
+    subst hm
+    split
+    · rename_i hf
+      simp only [WP.spec_ok]; intro h; simp [hf] at h
+    · rename_i hf
+      simp only [Bool.not_eq_true] at hf
+      subst hf
+      step with decode_frame.sound bytes i hi as ⟨res, hres⟩
+      cases res
+      · rename_i p
+        obtain ⟨f, j⟩ := p
+        obtain ⟨hwf, hij, hj, hseg⟩ := hres f j rfl
+        have hfl : 0 < (encFrame f).length := by
+          obtain ⟨h0, -, -⟩ := hwf; simp [encFrame, vals]; agrind
+        have hlt : i.val < j.val := by
+          have := seg_length (vals bytes.val) i.val j.val (by simpa [vals] using hj)
+          rw [hseg] at this; agrind
+        change (do
+            let frames1 ← alloc.vec.Vec.push acc f
+            if j < Slice.len bytes then do
+              let i2 ← Slice.index_usize bytes j
+              if i2 = 46#u8 then do
+                let i3 ← j + 1#usize
+                codec.decode_loop bytes i3 frames1 false err true
+              else codec.decode_loop bytes j frames1 false err false
+            else codec.decode_loop bytes j frames1 false err false) ⦃ r => r.2.2.1 = false →
+          i.val ≤ r.1.val ∧ r.1.val ≤ bytes.length ∧
+          ∃ fs, r.2.1.val = acc.val ++ fs ∧ (∀ f ∈ fs, WfFrame f) ∧
+            fs ≠ [] ∧ seg (vals bytes.val) i.val r.1.val = encPath fs ∧
+            (r.1.val < bytes.length → (vals bytes.val)[r.1.val]! ≠ 46) ∧
+            (true = false → fs = [] ∧ r.1.val = i.val) ⦄
+        step as ⟨acc1, hacc1⟩
+        have hal : acc1.length = acc.length + 1 := by simp [hacc1]
+        -- the frame was the last one: the loop stops after it
+        have hlast : (j.val < bytes.length → (vals bytes.val)[j.val]! ≠ 46) →
+            codec.decode_loop bytes j acc1 false err false ⦃ r => r.2.2.1 = false →
+              i.val ≤ r.1.val ∧ r.1.val ≤ bytes.length ∧
+              ∃ fs, r.2.1.val = acc.val ++ fs ∧ (∀ f ∈ fs, WfFrame f) ∧
+                fs ≠ [] ∧ seg (vals bytes.val) i.val r.1.val = encPath fs ∧
+                (r.1.val < bytes.length → (vals bytes.val)[r.1.val]! ≠ 46) ∧
+                (true = false → fs = [] ∧ r.1.val = i.val) ⦄ := by
+          intro hn
+          rw [hnow]
+          simp only [WP.spec_ok]
+          intro _
+          refine ⟨le_of_lt hlt, hj, [f], by simp [hacc1], by simpa using hwf, by simp,
+            by rw [hseg]; simp [encPath, sepFrames], hn, by simp⟩
+        split
+        · have hjl : j.val < bytes.val.length := by simp at *; agrind
+          step as ⟨i2, i2_post⟩
+          have hv : (vals bytes.val)[j.val]! = i2.val := by rw [i2_post, vals_getElem! _ _ hjl]
+          split
+          · rename_i h46
+            step as ⟨i3, i3_post⟩
+            have hb2 : acc1.length + (bytes.length - i3.val) ≤ Usize.max := by
+              rw [hal]; simp at hacc ⊢; agrind
+            apply WP.spec_mono (decode_loop.sound bytes i3 acc1 false err true
+              (by simp [i3_post]; agrind) hb2)
+            intro r hr hfl'
+            obtain ⟨-, hr1, hr2, fs, hfs, hwfs, hmore, -⟩ := hr hfl'
+            obtain ⟨hne, hseg', hnd⟩ := hmore rfl
+            refine ⟨by agrind, hr2, f :: fs, by simp [hfs, hacc1], ?_, by simp, ?_, hnd, by simp⟩
+            · intro x hx; simp at hx; rcases hx with rfl | hx; exact hwf; exact hwfs x hx
+            · have h46v : (vals bytes.val)[j.val]! = 46 := by rw [hv, h46]; rfl
+              rw [← seg_append _ i.val j.val r.1.val (le_of_lt hlt) (by agrind),
+                ← seg_append _ j.val i3.val r.1.val (by agrind) hr1,
+                seg_cons _ j.val i3.val (by agrind) (by simp [vals]; agrind),
+                show j.val + 1 = i3.val by agrind, seg_nil, h46v, hseg, hseg', encPath_cons,
+                sepFrames_false]
+              simp [hne]
+              rfl
+          · rename_i h46
+            apply hlast
+            intro _
+            rw [hv]
+            intro h; apply h46; exact UScalar.eq_of_val_eq (by simp [h])
+        · apply hlast
+          intro h; exfalso; rename_i hjl; simp at hjl h; agrind
+      · simp only
+        unfold codec.decode_loop
+        simp
+  · rename_i hm
+    simp only [Bool.not_eq_true] at hm
+    subst hm
+    simp only [WP.spec_ok]
+    intro hf
+    refine ⟨hf, le_refl _, hi, [], ?_⟩
+    simp
+termination_by bytes.length - i.val
+decreasing_by scalar_tac
+
+theorem vec_frames_ext (a b : alloc.vec.Vec codec.RawFrame) (h : a.val = b.val) : a = b :=
+  alloc.vec.Vec.ext a b h
+
+/-- `decode` reads a well-formed key back from its text. -/
+theorem decode.complete (bytes : Slice Std.U8) (k : codec.RawKey) (hk : WfKey k)
+    (hb : vals bytes.val = encKey k) :
+    codec.decode bytes ⦃ r => r = .Ok k ⦄ := by
+  obtain ⟨hwf, hwr, hne⟩ := hk
+  have hlenb := congrArg List.length hb
+  simp [vals] at hlenb
+  unfold codec.decode
+  by_cases hf : k.frames.val = []
+  · -- a record alone: `_` and the record
+    obtain ⟨rec, hr⟩ : ∃ rec, k.record = some rec := by
+      cases h : k.record with
+      | none => simp_all
+      | some rec => exact ⟨rec, rfl⟩
+    have he : encKey k = 95 :: encRecord rec := by simp [encKey, hf, hr, encPath, sepFrames]
+    have hb1 : vals bytes.val = [95] ++ encRecord rec := by rw [hb, he]; rfl
+    have hl0 : 0 < bytes.val.length := by simp [he] at hlenb; agrind
+    have h0 : (bytes.val[0]).val = 95 := by
+      rw [← vals_getElem! _ _ hl0, hb1]; rfl
+    step*
+    rename_i hp
+    have hpe : p = (rec, i) := by rw [hp] at r_post; simpa using r_post
+    subst hpe
+    change (if (i != Slice.len bytes) = true then
+        ok (core.result.Result.Err ({ «at» := i, expected := codec.Expected.End } : codec.DecodeError))
+      else ok (core.result.Result.Ok
+        ({ frames := alloc.vec.Vec.new codec.RawFrame, record := some rec } : codec.RawKey))) ⦃
+        r => r = .Ok k ⦄
+    have hil : i = Slice.len bytes := by
+      apply UScalar.eq_of_val_eq
+      simp [r_post1, i3_post, he] at hlenb ⊢; agrind
+    simp only [hil, bne_self_eq_false, Bool.false_eq_true, ite_false, WP.spec_ok]
+    congr 1
+    cases k with
+    | mk frames record =>
+      simp only [codec.RawKey.mk.injEq]
+      exact ⟨vec_frames_ext _ _ (by simp at hf ⊢; exact hf), hr.symm⟩
+  · -- frames, then `_` and the record or nothing
+    set tail : List Nat := (match k.record with | some r => 95 :: encRecord r | none => [])
+      with htail
+    have hbt : vals bytes.val = [] ++ encPath k.frames.val ++ tail := by
+      rw [hb]; simp [encKey, htail]
+    have htl : ∀ b ∈ tail.head?, b = 95 := by
+      intro b hb2; cases h : k.record <;> simp_all
+    obtain ⟨f0, fs0, hfs⟩ := List.exists_cons_of_ne_nil hf
+    have hf0 := hwf f0 (by simp [hfs])
+    obtain ⟨hf00, -, hf0id⟩ := hf0
+    have hl0 : 0 < bytes.val.length := by
+      have := congrArg List.length hbt
+      simp [hfs, encPath_cons, encFrame, vals] at this; agrind
+    have hfirst : (vals bytes.val)[0]! = (vals f0.step_id.val)[0]! := by
+      rw [hbt, hfs, encPath_cons]
+      have : 0 < (vals f0.step_id.val).length := by simp [vals]; agrind
+      simp [encFrame, List.getElem!_eq_getElem?_getD, List.getElem?_append_left this]
+    have hid := hf0id _ (getElem!_mem _ 0 (by simp [vals]; agrind))
+    have hn95 : ((bytes.val[0]).val) ≠ 95 := by
+      rw [← vals_getElem! _ _ hl0, hfirst]
+      intro h; rw [h] at hid; simp [isIdB, isLow, isDig] at hid
+    step*
+    step with decode_loop.complete bytes [] tail k.frames.val 0#usize (alloc.vec.Vec.new _) _ hbt hf hwf
+      htl (by simp) (by simp) as ⟨i2, frames, failed, error, hi2, hfr, hfl⟩
+    have hfe : frames = k.frames := vec_frames_ext _ _ (by simp [hfr])
+    subst hfl hfe
+    simp only [Bool.false_eq_true, ite_false]
+    have hfl0 : ¬ (k.frames.len = 0#usize) := by
+      intro h; have := congrArg UScalar.val h; simp [hfs] at this
+    have hkeq : ∀ rc, k.record = rc → ({ frames := k.frames, record := rc } : codec.RawKey) = k := by
+      intro rc h; cases k; simp only [codec.RawKey.mk.injEq, true_and] at h ⊢; exact h.symm
+    cases hr : k.record with
+    | none =>
+      have ht : tail = [] := by simp [htail, hr]
+      have hil : i2 = Slice.len bytes := by
+        apply UScalar.eq_of_val_eq
+        have := congrArg List.length hbt; simp [ht, vals] at this hi2; simp; agrind
+      simp only [hil, lt_self_iff_false, ite_false, bne_self_eq_false, Bool.false_eq_true, hfl0,
+        WP.spec_ok]
+      rw [hkeq none hr]
+    | some rec =>
+      have ht : tail = 95 :: encRecord rec := by simp [htail, hr]
+      have hlen2 := congrArg List.length hbt
+      simp [ht, vals] at hlen2
+      have hlt : i2.val < bytes.val.length := by simp at hi2; agrind
+      have hil : i2 < Slice.len bytes := by simp; agrind
+      simp only [hil, ite_true]
+      step as ⟨i4, i4_post⟩
+      have h95 : i4 = 95#u8 := by
+        have hget := get_after [] (encPath k.frames.val) tail
+        rw [← hbt, ht] at hget
+        apply UScalar.eq_of_val_eq
+        rw [i4_post, ← vals_getElem! _ _ hlt]
+        simp at hi2; rw [hi2]; simpa using hget
+      simp only [h95, ite_true]
+      step as ⟨i5, i5_post⟩
+      have hbr : vals bytes.val = (encPath k.frames.val ++ [95]) ++ encRecord rec := by
+        rw [hbt, ht]; simp
+      step with decode_record.complete bytes (encPath k.frames.val ++ [95]) rec i5 hbr
+        (hwr rec hr) (by simp at hi2; simp [i5_post, hi2]) as ⟨res, j, hres, hj⟩
+      subst hres
+      change (if (j != Slice.len bytes) = true then
+          ok (core.result.Result.Err ({ «at» := j, expected := codec.Expected.End } : codec.DecodeError))
+        else ok (core.result.Result.Ok
+          ({ frames := k.frames, record := some rec } : codec.RawKey))) ⦃ r => r = .Ok k ⦄
+      have hjl : j = Slice.len bytes := by
+        apply UScalar.eq_of_val_eq
+        simp at hi2; simp [hj, i5_post, hi2]; agrind
+      simp only [hjl, bne_self_eq_false, Bool.false_eq_true, ite_false, WP.spec_ok]
+      rw [hkeq (some rec) hr]
+
+/-- Whatever `decode` accepts is a well-formed key, and the text is exactly that key's. -/
+theorem decode.sound (bytes : Slice Std.U8) :
+    codec.decode bytes ⦃ r => ∀ k, r = .Ok k → WfKey k ∧ vals bytes.val = encKey k ⦄ := by
+  have hL : seg (vals bytes.val) 0 bytes.length = vals bytes.val := by
+    have := seg_whole (vals bytes.val); simpa [vals] using this
+  unfold codec.decode
+  dsimp only
+  split
+  · step as ⟨i1, hi1⟩
+    split
+    · -- frames first
+      step with decode_loop.sound bytes 0#usize (alloc.vec.Vec.new _) false
+        { «at» := 0#usize, expected := codec.Expected.Something } true (by simp) (by simp)
+        as ⟨i2, frames, failed, error, hpost⟩
+      split
+      · simp
+      · rename_i hfl
+        simp only [Bool.not_eq_true] at hfl
+        obtain ⟨-, hi2, fs, hfs, hwfs, ⟨hne, hseg, hnd⟩, -⟩ := hpost hfl
+        have hfe : frames.val = fs := by simp [hfs]
+        have hok : ∀ rc : Option codec.RawRecord, (∀ r, rc = some r → WfRecord r) →
+            vals bytes.val = encPath fs ++ (match rc with | some r => 95 :: encRecord r | none => []) →
+            (ok (core.result.Result.Ok ({ frames := frames, record := rc } : codec.RawKey)) :
+              Result (core.result.Result codec.RawKey codec.DecodeError)) ⦃ r =>
+              ∀ k, r = .Ok k → WfKey k ∧ vals bytes.val = encKey k ⦄ := by
+          intro rc hrc hv
+          simp only [WP.spec_ok]
+          intro k h
+          simp only [core.result.Result.Ok.injEq] at h
+          subst h
+          refine ⟨⟨by simpa [hfe] using hwfs, hrc, Or.inl (by simpa [hfe] using hne)⟩, ?_⟩
+          rw [hv]; simp [encKey, hfe]
+        split
+        · have hlt : i2.val < bytes.val.length := by simp at *; agrind
+          step as ⟨i4, i4_post⟩
+          split
+          · rename_i h95'
+            step as ⟨i5, i5_post⟩
+            step with decode_record.sound bytes i5 (by simp [i5_post]; agrind) as ⟨res, hres⟩
+            cases res
+            · rename_i p
+              obtain ⟨r1, j⟩ := p
+              obtain ⟨hwr, hij, hj, hsegr⟩ := hres r1 j rfl
+              change (if (j != Slice.len bytes) = true then
+                  ok (core.result.Result.Err ({ «at» := j, expected := codec.Expected.End } : codec.DecodeError))
+                else ok (core.result.Result.Ok ({ frames := frames, record := some r1 } : codec.RawKey))) ⦃
+                r => ∀ k, r = .Ok k → WfKey k ∧ vals bytes.val = encKey k ⦄
+              split
+              · simp
+              · rename_i hjl
+                have hjv : j.val = bytes.length := by
+                  simp at hjl; agrind
+                have hv : vals bytes.val = encPath fs ++ 95 :: encRecord r1 := by
+                  have h95v : (vals bytes.val)[i2.val]! = 95 := by
+                    rw [vals_getElem! _ _ hlt, ← i4_post, h95']; rfl
+                  rw [← hL, ← seg_append _ 0 i2.val _ (by agrind) (by agrind),
+                    ← seg_append _ i2.val i5.val _ (by agrind) (by simp [i5_post]; agrind),
+                    seg_cons _ i2.val i5.val (by simp [i5_post]) (by simp [vals, i5_post]; agrind),
+                    show i2.val + 1 = i5.val by simp [i5_post], seg_nil, h95v, hseg, ← hjv, hsegr]
+                  simp
+                exact hok (some r1) (fun r h => by simp at h; subst h; exact hwr) hv
+            · simp
+          · split
+            · simp
+            · exfalso; rename_i h; simp at h; agrind
+        · split
+          · simp
+          · rename_i hge hil
+            have hiv : i2.val = bytes.length := by
+              simp at hil; agrind
+            have hv : vals bytes.val = encPath fs ++ [] := by
+              rw [← hL, ← hiv, hseg]; simp
+            split
+            · simp
+            · exact hok none (by simp) hv
+    · -- `_` first: a record alone
+      rename_i hl0 _
+      have hlt0 : 0 < bytes.val.length := by simp at hl0; agrind
+      split
+      · rename_i h95
+        step as ⟨i3, i3_post⟩
+        step with decode_record.sound bytes i3 (by simp [i3_post]; agrind) as ⟨res, hres⟩
+        cases res
+        · rename_i p
+          obtain ⟨r1, j⟩ := p
+          obtain ⟨hwr, hij, hj, hsegr⟩ := hres r1 j rfl
+          change (if (j != Slice.len bytes) = true then
+              ok (core.result.Result.Err ({ «at» := j, expected := codec.Expected.End } : codec.DecodeError))
+            else ok (core.result.Result.Ok
+              ({ frames := alloc.vec.Vec.new codec.RawFrame, record := some r1 } : codec.RawKey))) ⦃
+            r => ∀ k, r = .Ok k → WfKey k ∧ vals bytes.val = encKey k ⦄
+          split
+          · simp
+          · rename_i hjl
+            have hjv : j.val = bytes.length := by simp at hjl; agrind
+            simp only [WP.spec_ok]
+            intro k h
+            simp only [core.result.Result.Ok.injEq] at h
+            subst h
+            refine ⟨⟨by simp, fun r h => by simp at h; subst h; exact hwr, Or.inr (by simp)⟩, ?_⟩
+            have h95v : (vals bytes.val)[0]! = 95 := by
+              rw [vals_getElem! _ _ hlt0, ← hi1, h95]; rfl
+            rw [← hL, ← seg_append _ 0 i3.val _ (by simp) (by simp [i3_post]; agrind),
+              seg_cons _ 0 i3.val (by simp [i3_post]) (by simp [vals, i3_post]; agrind),
+              show 0 + 1 = i3.val by simp [i3_post], seg_nil, h95v, ← hjv, hsegr]
+            simp [encKey, encPath, sepFrames]
+        · simp
+      · split
+        · simp
+        · split
+          · simp
+          · rename_i h; exact absurd rfl h
+  · split
+    · simp
+    · split
+      · simp
+      · rename_i h; exact absurd rfl h
+
+/-! # The two directions -/
+
+/-- **A key reads back as itself.** `encode` writes a well-formed key's text, and `decode`
+reads exactly that key back from it. -/
+theorem key_round_trip (k : codec.RawKey) (hk : WfKey k) (h : (encKey k).length ≤ Usize.max) :
+    codec.encode k ⦃ o => ∀ bytes : Slice Std.U8, bytes.val = o.val →
+      codec.decode bytes ⦃ r => r = .Ok k ⦄ ⦄ := by
+  apply WP.spec_mono (encode.spec k h)
+  intro o ho bytes hb
+  exact decode.complete bytes k hk (by rw [hb, ho])
+
+/-- **A key has one text.** Whatever `decode` accepts is a well-formed key, and `encode` writes
+exactly the bytes it was read from: no other text decodes to the same key. -/
+theorem key_one_text (bytes : Slice Std.U8) :
+    codec.decode bytes ⦃ r => ∀ k, r = .Ok k →
+      WfKey k ∧ codec.encode k ⦃ o => o.val = bytes.val ⦄ ⦄ := by
+  apply WP.spec_mono (decode.sound bytes)
+  intro r hr k hk
+  obtain ⟨hwf, hv⟩ := hr k hk
+  refine ⟨hwf, ?_⟩
+  have hl : (encKey k).length ≤ Usize.max := by
+    rw [← hv]; simp [vals]
+  apply WP.spec_mono (encode.spec k hl)
+  intro o ho
+  exact vals_inj _ _ (by rw [ho, hv])
+
 end runtara_durable_keys
