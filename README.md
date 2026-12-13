@@ -43,13 +43,13 @@ Whether a text is a step ID is decided by the verified `valid_step_id`; `src/lib
 To check them:
 
 ```sh
-# The Aeneas release proofs/lakefile.lean names, unpacked with Charon beside it, and the
+# The Aeneas release proofs/aeneas-release names, unpacked with Charon beside it, and the
 # nightly toolchain its rust-toolchain file names, with rustc-dev.
 export AENEAS_DIR=/path/to/aeneas
 scripts/check-proofs.sh   # translates again, fails on drift or `sorry`, then `lake build`
 ```
 
-The first `lake build` in `proofs/` downloads Mathlib's prebuilt files: about 7 GiB in `proofs/.lake`.
+CI runs it on every push (`.github/workflows/proofs.yml`). The first `lake build` in `proofs/` downloads Mathlib's prebuilt files: about 7 GiB in `proofs/.lake`.
 
 ## License
 

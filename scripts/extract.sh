@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Translate src/codec.rs and src/places.rs to Lean: proofs/Codec/{Types,Funs}.lean.
 #
-# Needs the Aeneas release `proofs/lakefile.lean` requires, unpacked (with Charon beside
-# it) at $AENEAS_DIR, and the nightly toolchain its `rust-toolchain` names, with
-# rustc-dev. CI checks that the files this writes are the ones committed.
+# Needs the Aeneas release proofs/aeneas-release names (the one proofs/lakefile.lean
+# requires), unpacked with Charon beside it at $AENEAS_DIR, and the nightly toolchain its
+# rust-toolchain file names, with rustc-dev. CI (.github/workflows/proofs.yml) checks that
+# the files this writes are the ones committed.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 aeneas_dir="${AENEAS_DIR:?set AENEAS_DIR to the unpacked Aeneas release}"
