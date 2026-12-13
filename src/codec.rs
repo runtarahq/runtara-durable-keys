@@ -295,3 +295,48 @@ pub fn decode(bytes: &[u8]) -> Result<RawKey, DecodeError> {
         Ok(RawKey { frames, record })
     }
 }
+
+/// A range's prefix: `path`, then the separator `sep`.
+pub fn prefix_with(path: &[u8], sep: u8) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push_all(path, &mut out);
+    out.push(sep);
+    out
+}
+
+/// A range's prefix inside one pass: `path`, `~`, the pass, then the separator `sep`.
+pub fn pass_prefix(path: &[u8], pass: u32, sep: u8) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    push_all(path, &mut out);
+    out.push(b'~');
+    encode_u32(pass, &mut out);
+    out.push(sep);
+    out
+}
+
+/// Whether `text` begins with `prefix`.
+pub fn starts_with(text: &[u8], prefix: &[u8]) -> bool {
+    if text.len() < prefix.len() {
+        return false;
+    }
+    let mut same = true;
+    let mut i = 0;
+    while same && i < prefix.len() {
+        same = text[i] == prefix[i];
+        i += 1;
+    }
+    same
+}
+
+/// The first text past the range of `prefix`, in byte order: `prefix` with its last byte, a
+/// separator, made the next byte. `prefix` is not empty and does not end in byte 255.
+pub fn prefix_end(prefix: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i + 1 < prefix.len() {
+        out.push(prefix[i]);
+        i += 1;
+    }
+    out.push(prefix[prefix.len() - 1] + 1);
+    out
+}

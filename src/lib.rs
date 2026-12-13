@@ -150,17 +150,20 @@ fn allowed(c: char) -> bool {
 }
 
 /// Check a step ID: `a-z`, `0-9` and `-`, 1 to [`MAX_STEP_ID_LEN`] characters.
+///
+/// Whether it is one is decided by [`places::valid_step_id`], which is verified; only the
+/// reason it is not is worked out here.
 pub fn validate_step_id(id: &str) -> Result<(), StepIdError> {
+    if places::valid_step_id(id.as_bytes()) {
+        return Ok(());
+    }
     if id.is_empty() {
         return Err(StepIdError::Empty);
     }
     if let Some((at, found)) = id.char_indices().find(|(_, c)| !allowed(*c)) {
         return Err(StepIdError::Character { at, found });
     }
-    if id.len() > MAX_STEP_ID_LEN {
-        return Err(StepIdError::TooLong(id.len()));
-    }
-    Ok(())
+    Err(StepIdError::TooLong(id.len()))
 }
 
 /// A name made into a step ID: lowercased, each run of other characters made one `-`, a
@@ -605,16 +608,13 @@ impl Prefix {
     }
 
     pub fn contains(&self, key: &str) -> bool {
-        key.starts_with(&self.0)
+        codec::starts_with(key.as_bytes(), self.0.as_bytes())
     }
 
     /// The first text past the range, in byte order: the prefix with its last byte, a
     /// separator, made the next one. For a range scan, `[as_str, end)`.
     pub fn end(&self) -> String {
-        let mut end = self.0.clone();
-        let last = end.pop().expect("a prefix ends in a separator");
-        end.push(char::from(last as u8 + 1));
-        end
+        text(codec::prefix_end(self.0.as_bytes()))
     }
 }
 
@@ -626,23 +626,22 @@ impl fmt::Display for Prefix {
 
 /// The records of the step at frame path `path`, beside its result: `X_`.
 pub fn own_records(path: &str) -> Prefix {
-    Prefix(format!("{path}_"))
+    Prefix(text(codec::prefix_with(path.as_bytes(), b'_')))
 }
 
 /// Everything inside the step at frame path `path`, on every pass: `X.` and `X~`.
 pub fn inside(path: &str) -> [Prefix; 2] {
-    [Prefix(format!("{path}.")), Prefix(format!("{path}~"))]
+    [
+        Prefix(text(codec::prefix_with(path.as_bytes(), b'.'))),
+        Prefix(text(codec::prefix_with(path.as_bytes(), b'~'))),
+    ]
 }
 
 /// Everything inside pass `pass` of the step at frame path `path`: `X~3.`, `X~3~` and
 /// `X~3_`.
 pub fn pass(path: &str, pass: u32) -> [Prefix; 3] {
-    let at = format!("{path}~{pass}");
-    [
-        Prefix(format!("{at}.")),
-        Prefix(format!("{at}~")),
-        Prefix(format!("{at}_")),
-    ]
+    let at = |sep| Prefix(text(codec::pass_prefix(path.as_bytes(), pass, sep)));
+    [at(b'.'), at(b'~'), at(b'_')]
 }
 
 #[cfg(test)]

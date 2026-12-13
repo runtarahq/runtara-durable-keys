@@ -658,6 +658,90 @@ def codec.decode
           ok (core.result.Result.Ok
             { frames := (alloc.vec.Vec.new codec.RawFrame), record := none })
 
+/-- [runtara_durable_keys::codec::prefix_with]:
+    Source: 'src/codec.rs', lines 300:0-305:1
+    Visibility: public -/
+def codec.prefix_with
+  (path : Slice Std.U8) (sep : Std.U8) : Result (alloc.vec.Vec Std.U8) := do
+  let out ← codec.push_all path (alloc.vec.Vec.new Std.U8)
+  alloc.vec.Vec.push out sep
+
+/-- [runtara_durable_keys::codec::pass_prefix]:
+    Source: 'src/codec.rs', lines 308:0-315:1
+    Visibility: public -/
+def codec.pass_prefix
+  (path : Slice Std.U8) (pass : Std.U32) (sep : Std.U8) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  let out ← codec.push_all path (alloc.vec.Vec.new Std.U8)
+  let out1 ← alloc.vec.Vec.push out 126#u8
+  let out2 ← codec.encode_u32 pass out1
+  alloc.vec.Vec.push out2 sep
+
+/-- [runtara_durable_keys::codec::starts_with]: loop 0:
+    Source: 'src/codec.rs', lines 324:4-327:5
+    Visibility: public -/
+@[rust_loop]
+def codec.starts_with_loop
+  (text : Slice Std.U8) («prefix» : Slice Std.U8) (same : Bool)
+  (i : Std.Usize) :
+  Result Bool
+  := do
+  if same
+  then
+    let i1 := Slice.len «prefix»
+    if i < i1
+    then
+      let i2 ← Slice.index_usize text i
+      let i3 ← Slice.index_usize «prefix» i
+      let i4 ← i + 1#usize
+      codec.starts_with_loop text «prefix» (i2 = i3) i4
+    else ok same
+  else ok same
+partial_fixpoint
+
+/-- [runtara_durable_keys::codec::starts_with]:
+    Source: 'src/codec.rs', lines 318:0-329:1
+    Visibility: public -/
+def codec.starts_with
+  (text : Slice Std.U8) («prefix» : Slice Std.U8) : Result Bool := do
+  let i := Slice.len text
+  let i1 := Slice.len «prefix»
+  if i < i1
+  then ok false
+  else codec.starts_with_loop text «prefix» true 0#usize
+
+/-- [runtara_durable_keys::codec::prefix_end]: loop 0:
+    Source: 'src/codec.rs', lines 336:4-339:5
+    Visibility: public -/
+@[rust_loop]
+def codec.prefix_end_loop
+  («prefix» : Slice Std.U8) (out : alloc.vec.Vec Std.U8) (i : Std.Usize) :
+  Result (alloc.vec.Vec Std.U8)
+  := do
+  let i1 ← i + 1#usize
+  let i2 := Slice.len «prefix»
+  if i1 < i2
+  then
+    let i3 ← Slice.index_usize «prefix» i
+    let out1 ← alloc.vec.Vec.push out i3
+    codec.prefix_end_loop «prefix» out1 i1
+  else ok out
+partial_fixpoint
+
+/-- [runtara_durable_keys::codec::prefix_end]:
+    Source: 'src/codec.rs', lines 333:0-342:1
+    Visibility: public -/
+def codec.prefix_end
+  («prefix» : Slice Std.U8) : Result (alloc.vec.Vec Std.U8) := do
+  let out ←
+    codec.prefix_end_loop «prefix» (alloc.vec.Vec.new Std.U8) 0#usize
+  let i := Slice.len «prefix»
+  let i1 ← i - 1#usize
+  let i2 ← Slice.index_usize «prefix» i1
+  let i3 ← i2 + 1#u8
+  alloc.vec.Vec.push out i3
+
 /-- [runtara_durable_keys::places::chain]: loop 0:
     Source: 'src/places.rs', lines 72:4-86:5
     Visibility: public -/
