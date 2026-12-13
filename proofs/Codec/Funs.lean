@@ -658,4 +658,650 @@ def codec.decode
           ok (core.result.Result.Ok
             { frames := (alloc.vec.Vec.new codec.RawFrame), record := none })
 
+/-- [runtara_durable_keys::places::chain]: loop 0:
+    Source: 'src/places.rs', lines 72:4-86:5
+    Visibility: public -/
+@[rust_loop]
+def places.chain_loop0
+  (v : alloc.vec.Vec places.RawGroup) (n : Std.Usize)
+  (up : alloc.vec.Vec Std.U32) («at» : Option Std.U32) (status : Std.U8) :
+  Result ((alloc.vec.Vec Std.U32) × Std.U8)
+  := do
+  if status = 0#u8
+  then
+    match «at» with
+    | none => places.chain_loop0 v n up none 1#u8
+    | some id =>
+      let i ← lift (UScalar.cast .Usize id)
+      if i >= n
+      then places.chain_loop0 v n up «at» 2#u8
+      else
+        let i1 := alloc.vec.Vec.len up
+        if i1 >= n
+        then places.chain_loop0 v n up «at» 3#u8
+        else
+          let up1 ← alloc.vec.Vec.push up id
+          let i2 ← lift (UScalar.cast .Usize id)
+          let rg ←
+            alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+              places.RawGroup) v i2
+          places.chain_loop0 v n up1 rg.parent status
+  else ok (up, status)
+partial_fixpoint
+
+/-- [runtara_durable_keys::places::chain]: loop 1:
+    Source: 'src/places.rs', lines 95:4-98:5
+    Visibility: public -/
+@[rust_loop]
+def places.chain_loop1
+  (up : alloc.vec.Vec Std.U32) (down : alloc.vec.Vec Std.U32) (i : Std.Usize) :
+  Result (alloc.vec.Vec Std.U32)
+  := do
+  if i > 0#usize
+  then
+    let i1 ← i - 1#usize
+    let i2 ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U32) up i1
+    let down1 ← alloc.vec.Vec.push down i2
+    places.chain_loop1 up down1 i1
+  else ok down
+partial_fixpoint
+
+/-- [runtara_durable_keys::places::chain]:
+    Source: 'src/places.rs', lines 65:0-100:1
+    Visibility: public -/
+def places.chain
+  (tables : places.RawTables) (innermost : Option Std.U32) :
+  Result (core.result.Result (alloc.vec.Vec Std.U32) places.PlaceError)
+  := do
+  let n := alloc.vec.Vec.len tables.groups
+  let (up, status) ←
+    places.chain_loop0 tables.groups n (alloc.vec.Vec.new Std.U32) innermost
+      0#u8
+  if status = 2#u8
+  then ok (core.result.Result.Err places.PlaceError.NoGroup)
+  else
+    if status = 3#u8
+    then ok (core.result.Result.Err places.PlaceError.Cycle)
+    else
+      let i := alloc.vec.Vec.len up
+      let down ← places.chain_loop1 up (alloc.vec.Vec.new Std.U32) i
+      ok (core.result.Result.Ok down)
+
+/-- [runtara_durable_keys::places::same_entry]:
+    Source: 'src/places.rs', lines 102:0-113:1
+    Visibility: public -/
+def places.same_entry
+  (a : places.RawEntry) (b : places.RawEntry) : Result Bool := do
+  match a with
+  | places.RawEntry.Pass x =>
+    match b with
+    | places.RawEntry.Pass y => ok (x = y)
+    | places.RawEntry.Branch => ok false
+  | places.RawEntry.Branch =>
+    match b with
+    | places.RawEntry.Pass _ => ok false
+    | places.RawEntry.Branch => ok true
+
+/-- [runtara_durable_keys::places::is_pass_of]:
+    Source: 'src/places.rs', lines 175:0-180:1
+    Visibility: public -/
+def places.is_pass_of
+  (entry : places.RawEntry) (group : Std.U32) : Result Bool := do
+  match entry with
+  | places.RawEntry.Pass o => ok (o = group)
+  | places.RawEntry.Branch => ok false
+
+/-- [runtara_durable_keys::places::is_pass_of_owner]:
+    Source: 'src/places.rs', lines 168:0-173:1
+    Visibility: public -/
+def places.is_pass_of_owner
+  (entry : places.RawEntry) (owner : Option Std.U32) : Result Bool := do
+  match owner with
+  | none => ok false
+  | some w => places.is_pass_of entry w
+
+/-- [runtara_durable_keys::places::is_branch]:
+    Source: 'src/places.rs', lines 160:0-165:1
+    Visibility: public -/
+def places.is_branch (entry : places.RawEntry) : Result Bool := do
+  match entry with
+  | places.RawEntry.Pass _ => ok false
+  | places.RawEntry.Branch => ok true
+
+/-- [runtara_durable_keys::places::extends]: loop 0:
+    Source: 'src/places.rs', lines 123:4-132:5
+    Visibility: public -/
+@[rust_loop]
+def places.extends_loop
+  (entries : Slice places.RawEntry) (base : Slice places.RawEntry)
+  (owner : Option Std.U32) (branch : Bool) (ok1 : Bool) (i : Std.Usize) :
+  Result Bool
+  := do
+  if ok1
+  then
+    let i1 := Slice.len entries
+    if i < i1
+    then
+      let i2 := Slice.len base
+      let ok2 ←
+        if i < i2
+        then
+          do
+          let re ← Slice.index_usize entries i
+          let re1 ← Slice.index_usize base i
+          places.same_entry re re1
+        else
+          do
+          let re ← Slice.index_usize entries i
+          let b ← places.is_branch re
+          if b
+          then
+            if branch
+            then
+              let i3 ← i + 1#usize
+              let i4 := Slice.len entries
+              ok (i3 = i4)
+            else ok false
+          else places.is_pass_of_owner re owner
+      let i3 ← i + 1#usize
+      places.extends_loop entries base owner branch ok2 i3
+    else ok ok1
+  else ok ok1
+partial_fixpoint
+
+/-- [runtara_durable_keys::places::extends]:
+    Source: 'src/places.rs', lines 117:0-134:1
+    Visibility: public -/
+def places.extends
+  (entries : Slice places.RawEntry) (base : Slice places.RawEntry)
+  (owner : Option Std.U32) (branch : Bool) :
+  Result Bool
+  := do
+  let i := Slice.len entries
+  let i1 := Slice.len base
+  if i < i1
+  then ok false
+  else places.extends_loop entries base owner branch true 0#usize
+
+/-- [runtara_durable_keys::places::nests]: loop 0:
+    Source: 'src/places.rs', lines 142:4-156:5
+    Visibility: public -/
+@[rust_loop]
+def places.nests_loop
+  (tables : places.RawTables) (chain : Slice Std.U32)
+  (empty : alloc.vec.Vec places.RawEntry) (ok1 : Bool) (i : Std.Usize) :
+  Result Bool
+  := do
+  if ok1
+  then
+    let i1 := Slice.len chain
+    if i < i1
+    then
+      let i2 ← Slice.index_usize chain i
+      let i3 ← lift (UScalar.cast .Usize i2)
+      let group ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+          places.RawGroup) tables.groups i3
+      let ok2 ←
+        if i = 0#usize
+        then
+          let s := alloc.vec.Vec.deref group.path
+          let s1 := alloc.vec.Vec.deref empty
+          places.extends s s1 none true
+        else
+          do
+          let i4 ← i - 1#usize
+          let parent ← Slice.index_usize chain i4
+          let s := alloc.vec.Vec.deref group.path
+          let i5 ← lift (UScalar.cast .Usize parent)
+          let rg ←
+            alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+              places.RawGroup) tables.groups i5
+          let s1 := alloc.vec.Vec.deref rg.path
+          places.extends s s1 (some parent) true
+      let i4 ← i + 1#usize
+      places.nests_loop tables chain empty ok2 i4
+    else ok ok1
+  else ok ok1
+partial_fixpoint
+
+/-- [runtara_durable_keys::places::nests]:
+    Source: 'src/places.rs', lines 138:0-158:1
+    Visibility: public -/
+@[reducible]
+def places.nests
+  (tables : places.RawTables) (chain : Slice Std.U32) : Result Bool := do
+  places.nests_loop tables chain (alloc.vec.Vec.new places.RawEntry) true
+    0#usize
+
+/-- [runtara_durable_keys::places::frames]: loop 1:
+    Source: 'src/places.rs', lines 196:8-201:9
+    Visibility: public -/
+@[rust_loop]
+def places.frames_loop0_loop0
+  (path : Slice Std.U32) (entries : Slice places.RawEntry) (id : Std.U32)
+  (passes : alloc.vec.Vec Std.U32) (j : Std.Usize) :
+  Result (alloc.vec.Vec Std.U32)
+  := do
+  let i := Slice.len entries
+  if j < i
+  then
+    let re ← Slice.index_usize entries j
+    let b ← places.is_pass_of re id
+    let passes1 ←
+      if b
+      then do
+           let i1 ← Slice.index_usize path j
+           alloc.vec.Vec.push passes i1
+      else ok passes
+    let j1 ← j + 1#usize
+    places.frames_loop0_loop0 path entries id passes1 j1
+  else ok passes
+partial_fixpoint
+
+/-- [runtara_durable_keys::places::frames]: loop 0:
+    Source: 'src/places.rs', lines 192:4-207:5
+    Visibility: public -/
+@[rust_loop]
+def places.frames_loop0
+  (tables : places.RawTables) (chain : Slice Std.U32) (path : Slice Std.U32)
+  (entries : Slice places.RawEntry) (frames : alloc.vec.Vec codec.RawFrame)
+  (c : Std.Usize) :
+  Result (alloc.vec.Vec codec.RawFrame)
+  := do
+  let i := Slice.len chain
+  if c < i
+  then
+    let id ← Slice.index_usize chain c
+    let passes ←
+      places.frames_loop0_loop0 path entries id (alloc.vec.Vec.new Std.U32)
+        0#usize
+    let i1 ← lift (UScalar.cast .Usize id)
+    let rg ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        places.RawGroup) tables.groups i1
+    let v ← alloc.vec.CloneVec.clone core.clone.CloneU8 rg.step_id
+    let frames1 ←
+      alloc.vec.Vec.push frames ({ step_id := v, passes } : codec.RawFrame)
+    let c1 ← c + 1#usize
+    places.frames_loop0 tables chain path entries frames1 c1
+  else ok frames
+partial_fixpoint
+
+/-- [runtara_durable_keys::places::frames]:
+    Source: 'src/places.rs', lines 184:0-209:1
+    Visibility: public -/
+@[reducible]
+def places.frames
+  (tables : places.RawTables) (chain : Slice Std.U32) (path : Slice Std.U32)
+  (entries : Slice places.RawEntry) :
+  Result (alloc.vec.Vec codec.RawFrame)
+  := do
+  places.frames_loop0 tables chain path entries (alloc.vec.Vec.new
+    codec.RawFrame) 0#usize
+
+/-- [runtara_durable_keys::places::is_effect]:
+    Source: 'src/places.rs', lines 212:0-217:1
+    Visibility: public -/
+def places.is_effect (record : Option codec.RawRecord) : Result Bool := do
+  match record with
+  | none => ok false
+  | some r =>
+    let i := alloc.vec.Vec.len r.letters
+    if i = 1#usize
+    then
+      let i1 ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice Std.U8)
+          r.letters 0#usize
+      ok (i1 = 101#u8)
+    else ok false
+
+/-- [runtara_durable_keys::places::group_key]:
+    Source: 'src/places.rs', lines 220:0-244:1
+    Visibility: public -/
+def places.group_key
+  (tables : places.RawTables) (group : Std.U32) (path : Slice Std.U32)
+  (record : Option codec.RawRecord) :
+  Result (core.result.Result codec.RawKey places.PlaceError)
+  := do
+  let b ← places.is_effect record
+  if b
+  then ok (core.result.Result.Err places.PlaceError.EffectRecord)
+  else
+    let r ← places.chain tables (some group)
+    match r with
+    | core.result.Result.Ok ch =>
+      let s := alloc.vec.Vec.deref ch
+      let b1 ← places.nests tables s
+      if b1
+      then
+        let i ← lift (UScalar.cast .Usize group)
+        let rg ←
+          alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+            places.RawGroup) tables.groups i
+        let i1 := Slice.len path
+        let i2 := alloc.vec.Vec.len rg.path
+        if i1 != i2
+        then ok (core.result.Result.Err places.PlaceError.PathLength)
+        else
+          let s1 := alloc.vec.Vec.deref ch
+          let s2 := alloc.vec.Vec.deref rg.path
+          let v ← places.frames tables s1 path s2
+          ok (core.result.Result.Ok { frames := v, record })
+      else ok (core.result.Result.Err places.PlaceError.Nesting)
+    | core.result.Result.Err e => ok (core.result.Result.Err e)
+
+/-- [runtara_durable_keys::places::site_key]:
+    Source: 'src/places.rs', lines 247:0-279:1
+    Visibility: public -/
+def places.site_key
+  (tables : places.RawTables) (site : Std.U32) (path : Slice Std.U32) :
+  Result (core.result.Result codec.RawKey places.PlaceError)
+  := do
+  let i ← lift (UScalar.cast .Usize site)
+  let i1 := alloc.vec.Vec.len tables.sites
+  if i >= i1
+  then ok (core.result.Result.Err places.PlaceError.NoSite)
+  else
+    let i2 ← lift (UScalar.cast .Usize site)
+    let s ←
+      alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+        places.RawSite) tables.sites i2
+    let r ← places.chain tables s.group
+    match r with
+    | core.result.Result.Ok ch =>
+      let s1 := alloc.vec.Vec.deref ch
+      let b ← places.nests tables s1
+      if b
+      then
+        let fits ←
+          match s.group with
+          | none =>
+            let s2 := alloc.vec.Vec.deref s.path
+            let s3 := alloc.vec.Vec.deref (alloc.vec.Vec.new places.RawEntry)
+            places.extends s2 s3 none false
+          | some g =>
+            do
+            let s2 := alloc.vec.Vec.deref s.path
+            let i3 ← lift (UScalar.cast .Usize g)
+            let rg ←
+              alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+                places.RawGroup) tables.groups i3
+            let s3 := alloc.vec.Vec.deref rg.path
+            places.extends s2 s3 s.group false
+        if fits
+        then
+          let i3 := Slice.len path
+          let i4 := alloc.vec.Vec.len s.path
+          if i3 != i4
+          then ok (core.result.Result.Err places.PlaceError.PathLength)
+          else
+            let letters ←
+              alloc.vec.Vec.push (alloc.vec.Vec.new Std.U8) 101#u8
+            let s2 := alloc.vec.Vec.deref ch
+            let s3 := alloc.vec.Vec.deref s.path
+            let v ← places.frames tables s2 path s3
+            ok (core.result.Result.Ok
+              {
+                frames := v,
+                record := (some { letters, number := (some s.ordinal) })
+              })
+        else ok (core.result.Result.Err places.PlaceError.Nesting)
+      else ok (core.result.Result.Err places.PlaceError.Nesting)
+    | core.result.Result.Err e => ok (core.result.Result.Err e)
+
+/-- [runtara_durable_keys::places::valid_step_id]: loop 0:
+    Source: 'src/places.rs', lines 288:4-291:5
+    Visibility: public -/
+@[rust_loop]
+def places.valid_step_id_loop
+  (id : Slice Std.U8) (ok1 : Bool) (i : Std.Usize) : Result Bool := do
+  if ok1
+  then
+    let i1 := Slice.len id
+    if i < i1
+    then
+      let i2 ← Slice.index_usize id i
+      let ok2 ← codec.is_id_byte i2
+      let i3 ← i + 1#usize
+      places.valid_step_id_loop id ok2 i3
+    else ok ok1
+  else ok ok1
+partial_fixpoint
+
+/-- [runtara_durable_keys::places::valid_step_id]:
+    Source: 'src/places.rs', lines 282:0-293:1
+    Visibility: public -/
+def places.valid_step_id (id : Slice Std.U8) : Result Bool := do
+  let i := Slice.len id
+  if i = 0#usize
+  then ok false
+  else
+    let i1 := Slice.len id
+    if i1 > 64#usize
+    then ok false
+    else places.valid_step_id_loop id true 0#usize
+
+/-- [runtara_durable_keys::places::same_bytes]: loop 0:
+    Source: 'src/places.rs', lines 301:4-304:5
+    Visibility: public -/
+@[rust_loop]
+def places.same_bytes_loop
+  (a : Slice Std.U8) (b : Slice Std.U8) (same : Bool) (i : Std.Usize) :
+  Result Bool
+  := do
+  if same
+  then
+    let i1 := Slice.len a
+    if i < i1
+    then
+      let i2 ← Slice.index_usize a i
+      let i3 ← Slice.index_usize b i
+      let i4 ← i + 1#usize
+      places.same_bytes_loop a b (i2 = i3) i4
+    else ok same
+  else ok same
+partial_fixpoint
+
+/-- [runtara_durable_keys::places::same_bytes]:
+    Source: 'src/places.rs', lines 295:0-306:1
+    Visibility: public -/
+def places.same_bytes (a : Slice Std.U8) (b : Slice Std.U8) : Result Bool := do
+  let i := Slice.len a
+  let i1 := Slice.len b
+  if i != i1
+  then ok false
+  else places.same_bytes_loop a b true 0#usize
+
+/-- [runtara_durable_keys::places::same_parent]:
+    Source: 'src/places.rs', lines 308:0-319:1
+    Visibility: public -/
+def places.same_parent
+  (a : Option Std.U32) (b : Option Std.U32) : Result Bool := do
+  match a with
+  | none => match b with
+            | none => ok true
+            | some _ => ok false
+  | some x => match b with
+              | none => ok false
+              | some y => ok (x = y)
+
+/-- [runtara_durable_keys::places::group_ok]:
+    Source: 'src/places.rs', lines 322:0-327:1
+    Visibility: public -/
+def places.group_ok
+  (tables : places.RawTables) (g : Std.U32) : Result Bool := do
+  let r ← places.chain tables (some g)
+  match r with
+  | core.result.Result.Ok ch =>
+    let s := alloc.vec.Vec.deref ch
+    let b ← places.nests tables s
+    if b
+    then
+      let i ← lift (UScalar.cast .Usize g)
+      let rg ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+          places.RawGroup) tables.groups i
+      let s1 := alloc.vec.Vec.deref rg.step_id
+      places.valid_step_id s1
+    else ok false
+  | core.result.Result.Err _ => ok false
+
+/-- [runtara_durable_keys::places::site_ok]:
+    Source: 'src/places.rs', lines 331:0-349:1
+    Visibility: public -/
+def places.site_ok
+  (tables : places.RawTables) (s : Std.U32) : Result Bool := do
+  let i ← lift (UScalar.cast .Usize s)
+  let site ←
+    alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice places.RawSite)
+      tables.sites i
+  let r ← places.chain tables site.group
+  match r with
+  | core.result.Result.Ok ch =>
+    let s1 := alloc.vec.Vec.deref ch
+    let b ← places.nests tables s1
+    if b
+    then
+      match site.group with
+      | none =>
+        let s2 := alloc.vec.Vec.deref site.path
+        let s3 := alloc.vec.Vec.deref (alloc.vec.Vec.new places.RawEntry)
+        places.extends s2 s3 none false
+      | some g =>
+        let s2 := alloc.vec.Vec.deref site.path
+        let i1 ← lift (UScalar.cast .Usize g)
+        let rg ←
+          alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+            places.RawGroup) tables.groups i1
+        let s3 := alloc.vec.Vec.deref rg.path
+        places.extends s2 s3 site.group false
+    else ok false
+  | core.result.Result.Err _ => ok false
+
+/-- [runtara_durable_keys::places::check_tables]: loop 1:
+    Source: 'src/places.rs', lines 365:8-369:9
+    Visibility: public -/
+@[rust_loop]
+def places.check_tables_loop0_loop0
+  (v : alloc.vec.Vec places.RawGroup) (ok1 : Bool) (a : Std.Usize)
+  (b : Std.Usize) :
+  Result Bool
+  := do
+  if ok1
+  then
+    if b < a
+    then
+      let rg ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+          places.RawGroup) v a
+      let rg1 ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+          places.RawGroup) v b
+      let b1 ← places.same_parent rg.parent rg1.parent
+      let b2 ←
+        if b1
+        then
+          let s := alloc.vec.Vec.deref rg.step_id
+          let s1 := alloc.vec.Vec.deref rg1.step_id
+          places.same_bytes s s1
+        else ok false
+      let b3 ← b + 1#usize
+      places.check_tables_loop0_loop0 v (¬ b2) a b3
+    else ok ok1
+  else ok ok1
+partial_fixpoint
+
+/-- [runtara_durable_keys::places::check_tables]: loop 0:
+    Source: 'src/places.rs', lines 362:4-371:5
+    Visibility: public -/
+@[rust_loop]
+def places.check_tables_loop0
+  (v : alloc.vec.Vec places.RawGroup) (v1 : alloc.vec.Vec places.RawSite)
+  (n : Std.Usize) (ok1 : Bool) (a : Std.Usize) :
+  Result Bool
+  := do
+  if ok1
+  then
+    if a < n
+    then
+      let i ← lift (UScalar.cast .U32 a)
+      let ok2 ← places.group_ok { groups := v, sites := v1 } i
+      let ok3 ← places.check_tables_loop0_loop0 v ok2 a 0#usize
+      let a1 ← a + 1#usize
+      places.check_tables_loop0 v v1 n ok3 a1
+    else ok ok1
+  else ok ok1
+partial_fixpoint
+
+/-- [runtara_durable_keys::places::check_tables]: loop 3:
+    Source: 'src/places.rs', lines 376:8-380:9
+    Visibility: public -/
+@[rust_loop]
+def places.check_tables_loop1_loop0
+  (v : alloc.vec.Vec places.RawSite) (ok1 : Bool) (a : Std.Usize)
+  (b : Std.Usize) :
+  Result Bool
+  := do
+  if ok1
+  then
+    if b < a
+    then
+      let rs ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+          places.RawSite) v a
+      let rs1 ←
+        alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice
+          places.RawSite) v b
+      let b1 ← places.same_parent rs.group rs1.group
+      let b2 ← if b1
+                 then ok (rs.ordinal = rs1.ordinal)
+                 else ok false
+      let b3 ← b + 1#usize
+      places.check_tables_loop1_loop0 v (¬ b2) a b3
+    else ok ok1
+  else ok ok1
+partial_fixpoint
+
+/-- [runtara_durable_keys::places::check_tables]: loop 2:
+    Source: 'src/places.rs', lines 373:4-382:5
+    Visibility: public -/
+@[rust_loop]
+def places.check_tables_loop1
+  (v : alloc.vec.Vec places.RawGroup) (v1 : alloc.vec.Vec places.RawSite)
+  (m : Std.Usize) (ok1 : Bool) (a : Std.Usize) :
+  Result Bool
+  := do
+  if ok1
+  then
+    if a < m
+    then
+      let i ← lift (UScalar.cast .U32 a)
+      let ok2 ← places.site_ok { groups := v, sites := v1 } i
+      let ok3 ← places.check_tables_loop1_loop0 v1 ok2 a 0#usize
+      let a1 ← a + 1#usize
+      places.check_tables_loop1 v v1 m ok3 a1
+    else ok ok1
+  else ok ok1
+partial_fixpoint
+
+/-- [runtara_durable_keys::places::check_tables]:
+    Source: 'src/places.rs', lines 354:0-384:1
+    Visibility: public -/
+def places.check_tables (tables : places.RawTables) : Result Bool := do
+  let n := alloc.vec.Vec.len tables.groups
+  let m := alloc.vec.Vec.len tables.sites
+  let i ← lift (UScalar.cast .Usize core.num.U32.MAX)
+  if n > i
+  then ok false
+  else
+    let i1 ← lift (UScalar.cast .Usize core.num.U32.MAX)
+    if m > i1
+    then ok false
+    else
+      let ok1 ←
+        places.check_tables_loop0 tables.groups tables.sites n true 0#usize
+      places.check_tables_loop1 tables.groups tables.sites m ok1 0#usize
+
 end runtara_durable_keys

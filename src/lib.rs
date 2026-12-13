@@ -80,6 +80,7 @@ use std::fmt;
 use std::str::FromStr;
 
 pub mod codec;
+pub mod places;
 
 /// The longest step ID, in characters.
 pub const MAX_STEP_ID_LEN: usize = 64;
@@ -434,14 +435,19 @@ pub fn parse(text: &str) -> Result<Key, KeyError> {
         };
         KeyError::Syntax(format!("expected {expected} at byte {}", e.at))
     })?;
+    key_of(raw)
+}
+
+/// A key of the codec's: its step IDs checked against the rule, its record against the kinds.
+fn key_of(raw: codec::RawKey) -> Result<Key, KeyError> {
     let frames = raw
         .frames
         .into_iter()
-        .map(|frame| Frame::new(text_of(frame.step_id), frame.passes))
+        .map(|frame| Frame::new(text_of(frame.step_id)?, frame.passes))
         .collect::<Result<Vec<_>, _>>()?;
     let record = match raw.record {
         Some(record) => {
-            let letters = text_of(record.letters);
+            let letters = text_of(record.letters)?;
             let kind = Kind::from_letters(&letters)
                 .ok_or_else(|| KeyError::Syntax(format!("`{letters}` is not a record kind")))?;
             Some(Record::new(kind, record.number)?)
@@ -451,9 +457,16 @@ pub fn parse(text: &str) -> Result<Key, KeyError> {
     Key::new(frames, record)
 }
 
-/// Bytes the codec read from a `str`, cut at ASCII bytes only: text again.
-fn text_of(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).expect("cut from a str at ASCII bytes")
+/// Bytes of a step ID or a record's letters, as text: refused where they are not ASCII.
+fn text_of(bytes: Vec<u8>) -> Result<String, KeyError> {
+    match String::from_utf8(bytes) {
+        Ok(text) if text.is_ascii() => Ok(text),
+        Ok(text) => Err(KeyError::StepId(StepIdError::Character {
+            at: text.find(|c: char| !c.is_ascii()).unwrap_or(0),
+            found: text.chars().find(|c| !c.is_ascii()).unwrap_or('?'),
+        })),
+        Err(_) => Err(KeyError::Syntax("bytes that are no text".to_string())),
+    }
 }
 
 /// What an entry of a path is: the form around a place that the entry numbers.
@@ -496,100 +509,56 @@ pub trait Tables {
     fn site(&self, site: u32) -> Option<Site<'_>>;
 }
 
-/// The groups from the outermost to `innermost`, each with its id. Refused where a group is
-/// missing or inside itself.
-fn chain(innermost: Option<u32>, tables: &impl Tables) -> Result<Vec<(u32, Group<'_>)>, KeyError> {
-    let mut chain: Vec<(u32, Group<'_>)> = Vec::new();
-    let mut at = innermost;
-    while let Some(id) = at {
-        let group = tables
-            .group(id)
-            .ok_or_else(|| KeyError::Tables(format!("there is no group {id}")))?;
-        if chain.iter().any(|(seen, _)| *seen == id) {
-            return Err(KeyError::Tables(format!("group {id} is inside itself")));
-        }
-        at = group.parent;
-        chain.push((id, group));
-    }
-    chain.reverse();
-    Ok(chain)
+/// A program's tables in the form keys are made from: built once from [`Tables`], then read
+/// for every key. [`group_key`] and [`site_key`] are [`places`]', which is verified.
+pub struct KeyTables(places::RawTables);
+
+fn raw_entries(path: &[Entry]) -> Vec<places::RawEntry> {
+    path.iter()
+        .map(|entry| match *entry {
+            Entry::Pass(group) => places::RawEntry::Pass(group),
+            Entry::Branch => places::RawEntry::Branch,
+        })
+        .collect()
 }
 
-/// Check that `entries` are `base`'s, then only passes of `owner`, then, where `branch` is
-/// allowed, one [`Entry::Branch`] at the end. `what` names the place for an error.
-fn extends(
-    entries: &[Entry],
-    base: &[Entry],
-    owner: Option<u32>,
-    branch: bool,
-    what: &dyn Fn() -> String,
-) -> Result<(), KeyError> {
-    let refuse = |why: String| Err(KeyError::Tables(format!("{}: {why}", what())));
-    if !entries.starts_with(base) {
-        return refuse("its path does not begin with the path of the group around it".into());
+impl KeyTables {
+    /// The tables' groups and sites, from id 0 up to the first that is missing.
+    pub fn new(tables: &impl Tables) -> Self {
+        let groups = (0..)
+            .map_while(|id| tables.group(id))
+            .map(|group| places::RawGroup {
+                step_id: group.step_id.as_bytes().to_vec(),
+                parent: group.parent,
+                path: raw_entries(group.path),
+            })
+            .collect();
+        let sites = (0..)
+            .map_while(|id| tables.site(id))
+            .map(|site| places::RawSite {
+                group: site.group,
+                ordinal: site.ordinal,
+                path: raw_entries(site.path),
+            })
+            .collect();
+        Self(places::RawTables { groups, sites })
     }
-    let rest = &entries[base.len()..];
-    for (i, entry) in rest.iter().enumerate() {
-        match *entry {
-            Entry::Pass(group) if Some(group) == owner => {}
-            Entry::Pass(group) => {
-                return refuse(format!(
-                    "entry {} is counted by group {group}, not by the group directly around it",
-                    base.len() + i
-                ));
-            }
-            Entry::Branch if branch && i + 1 == rest.len() => {}
-            Entry::Branch => {
-                return refuse(format!(
-                    "entry {} is a parallel body with no step of its own directly inside it",
-                    base.len() + i
-                ));
+}
+
+fn place_error(error: places::PlaceError) -> KeyError {
+    KeyError::Tables(
+        match error {
+            places::PlaceError::NoGroup => "a group they do not have",
+            places::PlaceError::Cycle => "a group inside itself",
+            places::PlaceError::NoSite => "a site they do not have",
+            places::PlaceError::Nesting => "a path that does not nest in the paths around it",
+            places::PlaceError::PathLength => "a path of more or fewer entries than its place",
+            places::PlaceError::EffectRecord => {
+                "an effect's outcome asked of a group: it is a site's record"
             }
         }
-    }
-    Ok(())
-}
-
-/// Check how the groups of `chain` nest: each one's path is its parent's, then passes of
-/// the parent's loops, then at most the parallel body the group is the step of.
-fn nests(chain: &[(u32, Group<'_>)]) -> Result<(), KeyError> {
-    let mut parent: Option<(u32, &[Entry])> = None;
-    for (id, group) in chain {
-        let (owner, base) = parent.map_or((None, &[][..]), |(p, path)| (Some(p), path));
-        extends(group.path, base, owner, true, &|| format!("group {id}"))?;
-        parent = Some((*id, group.path));
-    }
-    Ok(())
-}
-
-/// The frames of `chain`, at `path`, whose entries are `entries`. The entries have been
-/// checked: each pass is counted by a group of `chain`.
-fn frames(
-    chain: &[(u32, Group<'_>)],
-    path: &[u32],
-    entries: &[Entry],
-) -> Result<Vec<Frame>, KeyError> {
-    if path.len() != entries.len() {
-        return Err(KeyError::Tables(format!(
-            "a path of {} entries, where the place has {}",
-            path.len(),
-            entries.len()
-        )));
-    }
-    let mut frames = chain
-        .iter()
-        .map(|(_, group)| Frame::new(group.step_id, Vec::new()))
-        .collect::<Result<Vec<_>, _>>()?;
-    for (entry, pass) in entries.iter().zip(path) {
-        if let Entry::Pass(owner) = *entry {
-            let frame = chain
-                .iter()
-                .position(|(id, _)| *id == owner)
-                .expect("a checked pass is counted by a group around it");
-            frames[frame].passes.push(*pass);
-        }
-    }
-    Ok(frames)
+        .to_string(),
+    )
 }
 
 /// The key of a group at `path`: its step's result, or `record` of that step. An effect's
@@ -597,68 +566,33 @@ fn frames(
 pub fn group_key(
     group: u32,
     path: &[u32],
-    tables: &impl Tables,
+    tables: &KeyTables,
     record: Option<Record>,
 ) -> Result<Key, KeyError> {
-    if record.is_some_and(|r| r.kind() == Kind::Effect) {
-        return Err(KeyError::Tables(
-            "an effect's outcome is a site's record, not a group's".to_string(),
-        ));
-    }
-    let chain = chain(Some(group), tables)?;
-    nests(&chain)?;
-    let entries = chain.last().expect("the group itself").1.path;
-    Key::new(frames(&chain, path, entries)?, record)
+    places::group_key(&tables.0, group, path, record.map(Record::raw))
+        .map_err(place_error)
+        .and_then(key_of)
 }
 
 /// The key of an effect site's outcome at `path`.
-pub fn site_key(site: u32, path: &[u32], tables: &impl Tables) -> Result<Key, KeyError> {
-    let info = tables
-        .site(site)
-        .ok_or_else(|| KeyError::Tables(format!("there is no site {site}")))?;
-    let chain = chain(info.group, tables)?;
-    nests(&chain)?;
-    let base = chain.last().map_or(&[][..], |(_, group)| group.path);
-    extends(info.path, base, info.group, false, &|| {
-        format!("site {site}")
-    })?;
-    Key::new(
-        frames(&chain, path, info.path)?,
-        Some(Record::effect(info.ordinal)),
-    )
+pub fn site_key(site: u32, path: &[u32], tables: &KeyTables) -> Result<Key, KeyError> {
+    places::site_key(&tables.0, site, path)
+        .map_err(place_error)
+        .and_then(key_of)
 }
 
-/// Check a program's tables whole: every group and site from id 0 up to the first that is
-/// missing. Beside what [`group_key`] and [`site_key`] check of one place, that steps
-/// directly inside the same group (or outside every group) have distinct IDs, and sites
-/// inside the same group (or outside every group) distinct ordinals. Tables that pass give
-/// every place a key of its own.
-pub fn check_tables(tables: &impl Tables) -> Result<(), KeyError> {
-    use std::collections::HashMap;
-    let mut steps: HashMap<(Option<u32>, String), u32> = HashMap::new();
-    for (id, group) in (0..).map_while(|id| tables.group(id).map(|g| (id, g))) {
-        validate_step_id(group.step_id)?;
-        nests(&chain(Some(id), tables)?)?;
-        if let Some(other) = steps.insert((group.parent, group.step_id.to_string()), id) {
-            return Err(KeyError::Tables(format!(
-                "groups {other} and {id} are both step `{}` in the same group",
-                group.step_id
-            )));
-        }
+/// Check a program's tables whole: every group's and site's place is described, steps
+/// directly inside one group have distinct IDs (each one a step ID), and sites inside one
+/// group distinct ordinals. Tables that pass give every place a key of its own: this is
+/// proved, of [`places::check_tables`], in `proofs/`.
+pub fn check_tables(tables: &KeyTables) -> Result<(), KeyError> {
+    if places::check_tables(&tables.0) {
+        Ok(())
+    } else {
+        Err(KeyError::Tables(
+            "they break a rule that gives every place a key of its own".to_string(),
+        ))
     }
-    let mut ordinals: HashMap<(Option<u32>, u32), u32> = HashMap::new();
-    for (id, site) in (0..).map_while(|id| tables.site(id).map(|s| (id, s))) {
-        let chain = chain(site.group, tables)?;
-        let base = chain.last().map_or(&[][..], |(_, group)| group.path);
-        extends(site.path, base, site.group, false, &|| format!("site {id}"))?;
-        if let Some(other) = ordinals.insert((site.group, site.ordinal), id) {
-            return Err(KeyError::Tables(format!(
-                "sites {other} and {id} both have ordinal {} in the same group",
-                site.ordinal
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// A range of keys: every key that starts with the prefix.

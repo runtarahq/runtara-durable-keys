@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Translate src/codec.rs to Lean: proofs/Codec/{Types,Funs}.lean.
+# Translate src/codec.rs and src/places.rs to Lean: proofs/Codec/{Types,Funs}.lean.
 #
 # Needs the Aeneas release `proofs/lakefile.lean` requires, unpacked (with Charon beside
 # it) at $AENEAS_DIR, and the nightly toolchain its `rust-toolchain` names, with
@@ -11,7 +11,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 cd "$here"
-PATH="$aeneas_dir:$PATH" charon cargo --preset=aeneas --start-from 'crate::codec' \
+PATH="$aeneas_dir:$PATH" charon cargo --preset=aeneas --start-from 'crate::codec' --start-from 'crate::places' \
   --dest-file "$work/codec.llbc" -- --lib
 "$aeneas_dir/aeneas" -backend lean -split-files -loops-to-rec -dest "$work/lean" "$work/codec.llbc"
 if [ -e "$work/lean/FunsExternal_Template.lean" ]; then

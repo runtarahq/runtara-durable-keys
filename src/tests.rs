@@ -3,6 +3,24 @@
 use super::*;
 use proptest::prelude::*;
 
+// The tests describe tables through `Tables`; the keys are made from them as `KeyTables`.
+fn group_key(
+    group: u32,
+    path: &[u32],
+    tables: &impl Tables,
+    record: Option<Record>,
+) -> Result<Key, KeyError> {
+    super::group_key(group, path, &KeyTables::new(tables), record)
+}
+
+fn site_key(site: u32, path: &[u32], tables: &impl Tables) -> Result<Key, KeyError> {
+    super::site_key(site, path, &KeyTables::new(tables))
+}
+
+fn check_tables(tables: &impl Tables) -> Result<(), KeyError> {
+    super::check_tables(&KeyTables::new(tables))
+}
+
 fn frame(step_id: &str, passes: &[u32]) -> Frame {
     Frame::new(step_id, passes.to_vec()).unwrap()
 }

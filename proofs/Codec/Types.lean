@@ -59,4 +59,47 @@ structure codec.DecodeError where
   «at» : Std.Usize
   expected : codec.Expected
 
+/-- [runtara_durable_keys::places::RawEntry]
+    Source: 'src/places.rs', lines 23:0-28:1
+    Visibility: public -/
+@[discriminant isize]
+inductive places.RawEntry where
+| Pass : Std.U32 → places.RawEntry
+| Branch : places.RawEntry
+
+/-- [runtara_durable_keys::places::RawGroup]
+    Source: 'src/places.rs', lines 30:0-34:1
+    Visibility: public -/
+structure places.RawGroup where
+  step_id : alloc.vec.Vec Std.U8
+  parent : Option Std.U32
+  path : alloc.vec.Vec places.RawEntry
+
+/-- [runtara_durable_keys::places::RawSite]
+    Source: 'src/places.rs', lines 36:0-40:1
+    Visibility: public -/
+structure places.RawSite where
+  group : Option Std.U32
+  ordinal : Std.U32
+  path : alloc.vec.Vec places.RawEntry
+
+/-- [runtara_durable_keys::places::RawTables]
+    Source: 'src/places.rs', lines 43:0-46:1
+    Visibility: public -/
+structure places.RawTables where
+  groups : alloc.vec.Vec places.RawGroup
+  sites : alloc.vec.Vec places.RawSite
+
+/-- [runtara_durable_keys::places::PlaceError]
+    Source: 'src/places.rs', lines 49:0-62:1
+    Visibility: public -/
+@[discriminant isize]
+inductive places.PlaceError where
+| NoGroup : places.PlaceError
+| Cycle : places.PlaceError
+| NoSite : places.PlaceError
+| Nesting : places.PlaceError
+| PathLength : places.PlaceError
+| EffectRecord : places.PlaceError
+
 end runtara_durable_keys
