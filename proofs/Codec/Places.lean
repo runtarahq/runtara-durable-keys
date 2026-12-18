@@ -714,6 +714,26 @@ theorem group_key.spec (T : places.RawTables) (g : Std.U32) (path : Slice Std.U3
           · simpa [hrgp] using hv
       · simp
 
+/-- `k` is the key `run_key` makes of `r`: no frames, and the record `r`, which is not an
+effect's. -/
+def RunKeyIs (r : codec.RawRecord) (k : codec.RawKey) : Prop :=
+  ¬ IsEffect (some r) ∧ k.frames.val = [] ∧ k.record = some r
+
+/-- `run_key` makes the key `RunKeyIs` describes. -/
+theorem run_key.spec (r : codec.RawRecord) :
+    places.run_key r ⦃ res => ∀ k, res = .Ok k → RunKeyIs r k ⦄ := by
+  unfold places.run_key
+  step with is_effect.spec (some r) as ⟨b, hb⟩
+  split
+  · simp
+  · rename_i hbf
+    have hne := hb (by simpa using hbf)
+    simp only [WP.spec_ok]
+    intro k hk
+    simp only [core.result.Result.Ok.injEq] at hk
+    subst hk
+    exact ⟨hne, rfl, rfl⟩
+
 /-- `site_key` makes the key `SiteKeyIs` describes. -/
 theorem site_key.spec (T : places.RawTables) (site : Std.U32) (path : Slice Std.U32) :
     places.site_key T site path ⦃ r => ∀ k, r = .Ok k → SiteKeyIs T site.val path.val k ⦄ := by
@@ -1382,5 +1402,44 @@ theorem places_have_keys_of_their_own (T : places.RawTables) (hT : places.check_
   · intro g s p q r k h1 h2
     exact group_site_keys_distinct T _ _ _ _ _ k
       (of_spec_eq (group_key.spec T g p r) h1 k rfl) (of_spec_eq (site_key.spec T s q) h2 k rfl)
+
+/-- A group's key has a frame: its chain ends in the group, and there is a frame for each group
+of the chain. -/
+theorem group_key_has_frame (T : places.RawTables) (g : Nat) (path : List Std.U32)
+    (rec : Option codec.RawRecord) (k : codec.RawKey) (h : GroupKeyIs T g path rec k) :
+    k.frames.val ≠ [] := by
+  obtain ⟨-, ch, -, hlast, -, -, hfr, -⟩ := h
+  intro he
+  have hlen := congrArg List.length hfr
+  rw [he] at hlen
+  cases ch with
+  | nil => simp at hlast
+  | cons _ _ => simp [framesOf] at hlen
+
+/-- **The run's records have keys of their own**, whatever the tables: no group's key and no
+site's key is a record of the run's, and two records of the run have one key only if they are
+one record. -/
+theorem run_keys_of_their_own (T : places.RawTables) :
+    (∀ (g : Std.U32) (p : Slice Std.U32) (rec : Option codec.RawRecord) (r : codec.RawRecord)
+        (k : codec.RawKey),
+      places.group_key T g p rec = ok (.Ok k) → places.run_key r = ok (.Ok k) → False) ∧
+    (∀ (s : Std.U32) (p : Slice Std.U32) (r : codec.RawRecord) (k : codec.RawKey),
+      places.site_key T s p = ok (.Ok k) → places.run_key r = ok (.Ok k) → False) ∧
+    (∀ (r1 r2 : codec.RawRecord) (k : codec.RawKey),
+      places.run_key r1 = ok (.Ok k) → places.run_key r2 = ok (.Ok k) → r1 = r2) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro g p rec r k h1 h2
+    exact group_key_has_frame T _ _ _ k (of_spec_eq (group_key.spec T g p rec) h1 k rfl)
+      (of_spec_eq (run_key.spec r) h2 k rfl).2.1
+  · intro s p r k h1 h2
+    obtain ⟨-, -, -, -, -, -, -, -, r', hr', hv, -⟩ := of_spec_eq (site_key.spec T s p) h1 k rfl
+    obtain ⟨hne, -, hrec⟩ := of_spec_eq (run_key.spec r) h2 k rfl
+    rw [hrec] at hr'
+    cases hr'
+    exact hne ⟨r, rfl, hv⟩
+  · intro r1 r2 k h1 h2
+    have h := (of_spec_eq (run_key.spec r1) h1 k rfl).2.2
+    rw [(of_spec_eq (run_key.spec r2) h2 k rfl).2.2] at h
+    exact (Option.some.inj h).symm
 
 end runtara_durable_keys

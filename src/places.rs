@@ -243,6 +243,19 @@ pub fn group_key(
     })
 }
 
+/// The key of `record` of the run itself: no frames. An effect's outcome is a site's record,
+/// not the run's: [`site_key`].
+pub fn run_key(record: RawRecord) -> Result<RawKey, PlaceError> {
+    let record = Some(record);
+    if is_effect(&record) {
+        return Err(PlaceError::EffectRecord);
+    }
+    Ok(RawKey {
+        frames: Vec::new(),
+        record,
+    })
+}
+
 /// The key of site `site`'s outcome at `path`: the record `e<ordinal>`.
 pub fn site_key(tables: &RawTables, site: u32, path: &[u32]) -> Result<RawKey, PlaceError> {
     if site as usize >= tables.sites.len() {

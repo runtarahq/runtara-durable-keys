@@ -121,6 +121,7 @@ fn keys_read_back() {
         "approve_w",
         "approve_w10",
         "x~0~12.c",
+        "_c",
     ] {
         assert_eq!(parse(text).unwrap().to_string(), text);
     }
@@ -129,6 +130,24 @@ fn keys_read_back() {
     assert_eq!(read.frames()[0].passes(), [1]);
     assert_eq!(read.frame_path(), "a~1.b");
     assert_eq!(read.record(), Some(Record::effect(0)));
+}
+
+#[test]
+fn the_run_has_records_of_its_own() {
+    let capture = run_key(Record::new(Kind::Capture, None).unwrap()).unwrap();
+    assert_eq!(capture.to_string(), "_c");
+    assert!(capture.frames().is_empty());
+    assert_eq!(parse("_c"), Ok(capture));
+    assert!(matches!(
+        run_key(Record::effect(0)),
+        Err(KeyError::Tables(_))
+    ));
+    // A run's record is in no range of any step.
+    for path in ["c", "x", "x~0", "each-order~3.charge"] {
+        assert!(!own_records(path).contains("_c"));
+        assert!(!inside(path).iter().any(|p| p.contains("_c")));
+        assert!(!pass(path, 0).iter().any(|p| p.contains("_c")));
+    }
 }
 
 #[test]
@@ -521,6 +540,11 @@ proptest! {
         let in_pass = key.frames() == on_pass.as_slice() && key.record().is_some()
             || strictly_inside(key.frames(), &on_pass);
         prop_assert_eq!(pass(&path, n).iter().any(|p| p.contains(&text)), in_pass);
+        // No range of a step takes in a record of the run's.
+        let run = run_key(Record::new(Kind::Capture, None).unwrap()).unwrap().to_string();
+        prop_assert!(!own_records(&path).contains(&run));
+        prop_assert!(!inside(&path).iter().any(|p| p.contains(&run)));
+        prop_assert!(!pass(&path, n).iter().any(|p| p.contains(&run)));
         // A range scan between a prefix and its end finds the same keys.
         for prefix in inside(&path) {
             let scanned = prefix.as_str() <= text.as_str() && text < prefix.end();
@@ -837,6 +861,11 @@ proptest! {
             if let Some(other) = seen.insert(text.clone(), place.clone()) {
                 prop_assert!(false, "{:?} and {:?} are both `{}`", other, place, text);
             }
+        }
+        // No place's key is a record of the run's.
+        for kind in Kind::ALL.iter().filter(|k| k.number() != Number::Always) {
+            let run = run_key(Record::new(*kind, None).unwrap()).unwrap().to_string();
+            prop_assert!(!seen.contains_key(&run), "a place's key is `{}`", run);
         }
     }
 

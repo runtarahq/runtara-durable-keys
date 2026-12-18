@@ -545,6 +545,24 @@ theorem no_frames_not_after (fs : List FV) (hne : fs ≠ []) (hwf : ∀ v ∈ fs
   subst this
   simp [isIdB, isLow, isDig] at hid
 
+/-- **A key with no frames is in no range of a step**, a record of the run's among them: it
+begins with none of `X_`, `X.`, `X~`, and `X~n` then a separator. So a store that drops a step's
+ranges keeps the run's records. -/
+theorem no_frames_in_no_range (fs : List FV) (hne : fs ≠ []) (hwf : ∀ v ∈ fs, WfV v)
+    (k : codec.RawKey) (hk : framesV k = []) :
+    ¬ (encPathV fs ++ [95] <+: encKey k) ∧ ¬ (encPathV fs ++ [46] <+: encKey k) ∧
+    ¬ (encPathV fs ++ [126] <+: encKey k) ∧
+    ∀ (n : Std.U32) (sep : Nat), ¬ (encPathV fs ++ 126 :: ascii (dec n.val) ++ [sep] <+: encKey k) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rintro ⟨R, hR⟩
+    exact no_frames_not_after fs hne hwf k hk 95 R (by simpa using hR)
+  · rintro ⟨R, hR⟩
+    exact no_frames_not_after fs hne hwf k hk 46 R (by simpa using hR)
+  · rintro ⟨R, hR⟩
+    exact no_frames_not_after fs hne hwf k hk 126 R (by simpa using hR)
+  · rintro n sep ⟨R, hR⟩
+    exact no_frames_not_after fs hne hwf k hk 126 (ascii (dec n.val) ++ sep :: R) (by simpa using hR)
+
 /-- **The records of a step**: a key begins with `X_`, `X` the step's frame path, exactly where
 its frames are `X`'s and it has a record. -/
 theorem own_exact (fs : List FV) (hne : fs ≠ []) (hwf : ∀ v ∈ fs, WfV v) (k : codec.RawKey)

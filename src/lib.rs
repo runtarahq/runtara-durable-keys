@@ -32,6 +32,7 @@
 //! | Effect site 7 of step `charge` on that pass | `each-order~3.charge_e7` |
 //! | Effect site 4, outside any step | `_e4` |
 //! | A child workflow's step `send`, run in place by step `notify` | `notify.send` |
+//! | The run's capture, where it last suspended | `_c` |
 //!
 //! The record kinds are [`Kind`]'s table.
 //!
@@ -58,6 +59,8 @@
 //!   this are refused.
 //! - A group's own result has no record. A site's outcome is the record `e<ordinal>`, and
 //!   only a site's.
+//! - A record of the run itself has no frames: [`run_key`]. No group's or site's key is one,
+//!   and no step's range takes one in, so a store that drops a step's records keeps it.
 //!
 //! [`check_tables`] checks a program's tables whole: the above for every group and site,
 //! and that steps directly inside one group have distinct IDs and sites inside one group
@@ -260,6 +263,9 @@ kinds! {
     Response = "p", Always;
     /// `m`: an AI agent's memory summary.
     Memory = "m", Never;
+    /// `c`: the run's capture, its state where it last suspended. A record of the run:
+    /// [`run_key`].
+    Capture = "c", Never;
 }
 
 impl Kind {
@@ -557,7 +563,7 @@ fn place_error(error: places::PlaceError) -> KeyError {
             places::PlaceError::Nesting => "a path that does not nest in the paths around it",
             places::PlaceError::PathLength => "a path of more or fewer entries than its place",
             places::PlaceError::EffectRecord => {
-                "an effect's outcome asked of a group: it is a site's record"
+                "an effect's outcome asked of a group or the run: it is a site's record"
             }
         }
         .to_string(),
@@ -573,6 +579,14 @@ pub fn group_key(
     record: Option<Record>,
 ) -> Result<Key, KeyError> {
     places::group_key(&tables.0, group, path, record.map(Record::raw))
+        .map_err(place_error)
+        .and_then(key_of)
+}
+
+/// The key of `record` of the run itself, outside every step: `_c` for its capture. An
+/// effect's outcome is a site's record, not the run's: [`site_key`].
+pub fn run_key(record: Record) -> Result<Key, KeyError> {
+    places::run_key(record.raw())
         .map_err(place_error)
         .and_then(key_of)
 }
