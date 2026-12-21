@@ -1026,7 +1026,7 @@ def places.frames
     codec.RawFrame) 0#usize
 
 /-- [runtara_durable_keys::places::frames_with_item]: loop 1:
-    Source: 'src/places.rs', lines 221:8-226:9
+    Source: 'src/places.rs', lines 225:8-230:9
     Visibility: public -/
 @[rust_loop]
 def places.frames_with_item_loop0_loop0
@@ -1051,7 +1051,7 @@ def places.frames_with_item_loop0_loop0
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::frames_with_item]: loop 0:
-    Source: 'src/places.rs', lines 217:4-237:5
+    Source: 'src/places.rs', lines 221:4-239:5
     Visibility: public -/
 @[rust_loop]
 def places.frames_with_item_loop0
@@ -1065,8 +1065,8 @@ def places.frames_with_item_loop0
   then
     let id ← Slice.index_usize chain c
     let passes ←
-      places.frames_with_item_loop0_loop0 path entries id
-        (alloc.vec.Vec.new Std.U32) 0#usize
+      places.frames_with_item_loop0_loop0 path entries id (alloc.vec.Vec.new
+        Std.U32) 0#usize
     let i1 ← c + 1#usize
     let i2 := Slice.len chain
     let passes1 ←
@@ -1079,14 +1079,14 @@ def places.frames_with_item_loop0
         places.RawGroup) tables.groups i3
     let v ← alloc.vec.CloneVec.clone core.clone.CloneU8 rg.step_id
     let fs1 ←
-      alloc.vec.Vec.push fs ({ step_id := v, passes := passes1 } : codec.RawFrame)
-    let c1 ← c + 1#usize
-    places.frames_with_item_loop0 tables chain path entries item fs1 c1
+      alloc.vec.Vec.push fs ({ step_id := v, passes := passes1 } :
+        codec.RawFrame)
+    places.frames_with_item_loop0 tables chain path entries item fs1 i1
   else ok fs
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::frames_with_item]:
-    Source: 'src/places.rs', lines 210:0-239:1
+    Source: 'src/places.rs', lines 212:0-241:1
     Visibility: public -/
 @[reducible]
 def places.frames_with_item
@@ -1098,7 +1098,7 @@ def places.frames_with_item
     (alloc.vec.Vec.new codec.RawFrame) 0#usize
 
 /-- [runtara_durable_keys::places::is_effect]:
-    Source: 'src/places.rs', lines 212:0-217:1
+    Source: 'src/places.rs', lines 244:0-249:1
     Visibility: public -/
 def places.is_effect (record : Option codec.RawRecord) : Result Bool := do
   match record with
@@ -1114,7 +1114,7 @@ def places.is_effect (record : Option codec.RawRecord) : Result Bool := do
     else ok false
 
 /-- [runtara_durable_keys::places::group_key]:
-    Source: 'src/places.rs', lines 220:0-244:1
+    Source: 'src/places.rs', lines 252:0-276:1
     Visibility: public -/
 def places.group_key
   (tables : places.RawTables) (group : Std.U32) (path : Slice Std.U32)
@@ -1149,7 +1149,7 @@ def places.group_key
     | core.result.Result.Err e => ok (core.result.Result.Err e)
 
 /-- [runtara_durable_keys::places::run_key]:
-    Source: 'src/places.rs', lines 248:0-257:1
+    Source: 'src/places.rs', lines 280:0-289:1
     Visibility: public -/
 def places.run_key
   (record : codec.RawRecord) :
@@ -1163,7 +1163,7 @@ def places.run_key
       { frames := (alloc.vec.Vec.new codec.RawFrame), record := (some record) })
 
 /-- [runtara_durable_keys::places::pair_key]:
-    Source: 'src/places.rs', lines 291:0-346:1
+    Source: 'src/places.rs', lines 293:0-346:1
     Visibility: public -/
 def places.pair_key
   (tables : places.RawTables) (group : Option Std.U32) (path : Slice Std.U32)
@@ -1177,17 +1177,16 @@ def places.pair_key
     then ok (core.result.Result.Err places.PlaceError.PathLength)
     else
       match item with
-      | some _ => ok (core.result.Result.Err places.PlaceError.Nesting)
       | none =>
-        let letters ←
-          alloc.vec.Vec.push (alloc.vec.Vec.new Std.U8) 99#u8
+        let letters ← alloc.vec.Vec.push (alloc.vec.Vec.new Std.U8) 99#u8
         ok (core.result.Result.Ok
           {
             frames := (alloc.vec.Vec.new codec.RawFrame),
             record := (some { letters, number := none })
           })
+      | some _ => ok (core.result.Result.Err places.PlaceError.Nesting)
   | some g =>
-    let r ← places.chain tables (some g)
+    let r ← places.chain tables group
     match r with
     | core.result.Result.Ok ch =>
       let s := alloc.vec.Vec.deref ch
@@ -1213,15 +1212,14 @@ def places.pair_key
               let s1 := alloc.vec.Vec.deref ch
               let s2 := alloc.vec.Vec.deref rg.path
               places.frames_with_item tables s1 path s2 idx
-          let letters ←
-            alloc.vec.Vec.push (alloc.vec.Vec.new Std.U8) 99#u8
+          let letters ← alloc.vec.Vec.push (alloc.vec.Vec.new Std.U8) 99#u8
           ok (core.result.Result.Ok
             { frames := fs, record := (some { letters, number := none }) })
       else ok (core.result.Result.Err places.PlaceError.Nesting)
     | core.result.Result.Err e => ok (core.result.Result.Err e)
 
 /-- [runtara_durable_keys::places::site_key]:
-    Source: 'src/places.rs', lines 260:0-292:1
+    Source: 'src/places.rs', lines 349:0-381:1
     Visibility: public -/
 def places.site_key
   (tables : places.RawTables) (site : Std.U32) (path : Slice Std.U32) :
@@ -1280,7 +1278,7 @@ def places.site_key
     | core.result.Result.Err e => ok (core.result.Result.Err e)
 
 /-- [runtara_durable_keys::places::valid_step_id]: loop 0:
-    Source: 'src/places.rs', lines 301:4-304:5
+    Source: 'src/places.rs', lines 390:4-393:5
     Visibility: public -/
 @[rust_loop]
 def places.valid_step_id_loop
@@ -1299,7 +1297,7 @@ def places.valid_step_id_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::valid_step_id]:
-    Source: 'src/places.rs', lines 295:0-306:1
+    Source: 'src/places.rs', lines 384:0-395:1
     Visibility: public -/
 def places.valid_step_id (id : Slice Std.U8) : Result Bool := do
   let i := Slice.len id
@@ -1312,7 +1310,7 @@ def places.valid_step_id (id : Slice Std.U8) : Result Bool := do
     else places.valid_step_id_loop id true 0#usize
 
 /-- [runtara_durable_keys::places::same_bytes]: loop 0:
-    Source: 'src/places.rs', lines 314:4-317:5
+    Source: 'src/places.rs', lines 403:4-406:5
     Visibility: public -/
 @[rust_loop]
 def places.same_bytes_loop
@@ -1333,7 +1331,7 @@ def places.same_bytes_loop
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::same_bytes]:
-    Source: 'src/places.rs', lines 308:0-319:1
+    Source: 'src/places.rs', lines 397:0-408:1
     Visibility: public -/
 def places.same_bytes (a : Slice Std.U8) (b : Slice Std.U8) : Result Bool := do
   let i := Slice.len a
@@ -1343,7 +1341,7 @@ def places.same_bytes (a : Slice Std.U8) (b : Slice Std.U8) : Result Bool := do
   else places.same_bytes_loop a b true 0#usize
 
 /-- [runtara_durable_keys::places::same_parent]:
-    Source: 'src/places.rs', lines 321:0-332:1
+    Source: 'src/places.rs', lines 410:0-421:1
     Visibility: public -/
 def places.same_parent
   (a : Option Std.U32) (b : Option Std.U32) : Result Bool := do
@@ -1356,7 +1354,7 @@ def places.same_parent
               | some y => ok (x = y)
 
 /-- [runtara_durable_keys::places::group_ok]:
-    Source: 'src/places.rs', lines 335:0-340:1
+    Source: 'src/places.rs', lines 424:0-429:1
     Visibility: public -/
 def places.group_ok
   (tables : places.RawTables) (g : Std.U32) : Result Bool := do
@@ -1377,7 +1375,7 @@ def places.group_ok
   | core.result.Result.Err _ => ok false
 
 /-- [runtara_durable_keys::places::site_ok]:
-    Source: 'src/places.rs', lines 344:0-362:1
+    Source: 'src/places.rs', lines 433:0-451:1
     Visibility: public -/
 def places.site_ok
   (tables : places.RawTables) (s : Std.U32) : Result Bool := do
@@ -1409,7 +1407,7 @@ def places.site_ok
   | core.result.Result.Err _ => ok false
 
 /-- [runtara_durable_keys::places::check_tables]: loop 1:
-    Source: 'src/places.rs', lines 378:8-382:9
+    Source: 'src/places.rs', lines 467:8-471:9
     Visibility: public -/
 @[rust_loop]
 def places.check_tables_loop0_loop0
@@ -1442,7 +1440,7 @@ def places.check_tables_loop0_loop0
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::check_tables]: loop 0:
-    Source: 'src/places.rs', lines 375:4-384:5
+    Source: 'src/places.rs', lines 464:4-473:5
     Visibility: public -/
 @[rust_loop]
 def places.check_tables_loop0
@@ -1464,7 +1462,7 @@ def places.check_tables_loop0
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::check_tables]: loop 3:
-    Source: 'src/places.rs', lines 389:8-393:9
+    Source: 'src/places.rs', lines 478:8-482:9
     Visibility: public -/
 @[rust_loop]
 def places.check_tables_loop1_loop0
@@ -1493,7 +1491,7 @@ def places.check_tables_loop1_loop0
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::check_tables]: loop 2:
-    Source: 'src/places.rs', lines 386:4-395:5
+    Source: 'src/places.rs', lines 475:4-484:5
     Visibility: public -/
 @[rust_loop]
 def places.check_tables_loop1
@@ -1515,7 +1513,7 @@ def places.check_tables_loop1
 partial_fixpoint
 
 /-- [runtara_durable_keys::places::check_tables]:
-    Source: 'src/places.rs', lines 367:0-397:1
+    Source: 'src/places.rs', lines 456:0-486:1
     Visibility: public -/
 def places.check_tables (tables : places.RawTables) : Result Bool := do
   let n := alloc.vec.Vec.len tables.groups

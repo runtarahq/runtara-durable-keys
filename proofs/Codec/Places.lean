@@ -1562,16 +1562,15 @@ theorem frames_with_item_loop0.spec (T : places.RawTables) (ch path : Slice Std.
     step as ⟨rg, hrg⟩
     step as ⟨sid, hsid⟩
     step as ⟨fs1, hf1⟩
-    step as ⟨c1, hc1⟩
-    apply WP.spec_mono (frames_with_item_loop0.spec T ch path es item fs1 c1 hch hl
-      (by simp [hc1]; agrind) (by simp [hf1, hc1]; simp at hb; agrind) hroom)
+    apply WP.spec_mono (frames_with_item_loop0.spec T ch path es item fs1 i1 hch hl
+      (by simp [hi1]; agrind) (by simp [hf1, hi1]; simp at hb; agrind) hroom)
     intro out hout
     rw [hout, hf1]
     have hd : (ch.val.map (·.val)).drop c.val =
         id.val :: (ch.val.map (·.val)).drop (c.val + 1) := by
       rw [List.drop_eq_getElem_cons (by simpa using hlt')]
       simp [hid]
-    rw [hd, hc1]
+    rw [hd, hi1]
     cases htail : (ch.val.map (·.val)).drop (c.val + 1) with
     | nil =>
       have hc_end : c.val + 1 = ch.val.length := by
