@@ -121,6 +121,7 @@ fn keys_read_back() {
         "approve_w",
         "approve_w10",
         "x~0~12.c",
+        "_c",
     ] {
         assert_eq!(parse(text).unwrap().to_string(), text);
     }
@@ -129,6 +130,24 @@ fn keys_read_back() {
     assert_eq!(read.frames()[0].passes(), [1]);
     assert_eq!(read.frame_path(), "a~1.b");
     assert_eq!(read.record(), Some(Record::effect(0)));
+}
+
+#[test]
+fn the_run_has_records_of_its_own() {
+    let capture = run_key(Record::new(Kind::Capture, None).unwrap()).unwrap();
+    assert_eq!(capture.to_string(), "_c");
+    assert!(capture.frames().is_empty());
+    assert_eq!(parse("_c"), Ok(capture));
+    assert!(matches!(
+        run_key(Record::effect(0)),
+        Err(KeyError::Tables(_))
+    ));
+    // A run's record is in no range of any step.
+    for path in ["c", "x", "x~0", "each-order~3.charge"] {
+        assert!(!own_records(path).contains("_c"));
+        assert!(!inside(path).iter().any(|p| p.contains("_c")));
+        assert!(!pass(path, 0).iter().any(|p| p.contains("_c")));
+    }
 }
 
 #[test]
@@ -521,6 +540,11 @@ proptest! {
         let in_pass = key.frames() == on_pass.as_slice() && key.record().is_some()
             || strictly_inside(key.frames(), &on_pass);
         prop_assert_eq!(pass(&path, n).iter().any(|p| p.contains(&text)), in_pass);
+        // No range of a step takes in a record of the run's.
+        let run = run_key(Record::new(Kind::Capture, None).unwrap()).unwrap().to_string();
+        prop_assert!(!own_records(&path).contains(&run));
+        prop_assert!(!inside(&path).iter().any(|p| p.contains(&run)));
+        prop_assert!(!pass(&path, n).iter().any(|p| p.contains(&run)));
         // A range scan between a prefix and its end finds the same keys.
         for prefix in inside(&path) {
             let scanned = prefix.as_str() <= text.as_str() && text < prefix.end();
@@ -838,6 +862,11 @@ proptest! {
                 prop_assert!(false, "{:?} and {:?} are both `{}`", other, place, text);
             }
         }
+        // No place's key is a record of the run's.
+        for kind in Kind::ALL.iter().filter(|k| k.number() != Number::Always) {
+            let run = run_key(Record::new(*kind, None).unwrap()).unwrap().to_string();
+            prop_assert!(!seen.contains_key(&run), "a place's key is `{}`", run);
+        }
     }
 
     #[test]
@@ -855,5 +884,533 @@ proptest! {
         // The compiler refuses a body named like a sibling step.
         prop_assume!(!clash && !clash_after);
         prop_assert_eq!(before, after);
+    }
+}
+
+fn pair_key(
+    group: Option<u32>,
+    path: &[u32],
+    item: Option<u32>,
+    tables: &impl Tables,
+) -> Result<Key, KeyError> {
+    super::pair_key(group, path, item, &KeyTables::new(tables))
+}
+
+#[test]
+fn pair_keys_cover_run_steps_and_mapping_items() {
+    let tables = fixed();
+    assert_eq!(check_tables(&tables), Ok(()));
+
+    // Run itself: `_c`.
+    assert_eq!(
+        pair_key(None, &[], None, &tables).unwrap().to_string(),
+        "_c"
+    );
+    assert!(matches!(
+        pair_key(None, &[0], None, &tables),
+        Err(KeyError::Tables(_))
+    ));
+    assert!(matches!(
+        pair_key(None, &[], Some(0), &tables),
+        Err(KeyError::Tables(_))
+    ));
+
+    // Step group: `<step>_c`.
+    assert_eq!(
+        pair_key(Some(0), &[], None, &tables).unwrap().to_string(),
+        "each-order_c"
+    );
+    assert_eq!(
+        pair_key(Some(1), &[3], None, &tables).unwrap().to_string(),
+        "each-order~3.lines_c"
+    );
+
+    // Overlapping mapping item: `<each>~<i>_c`.
+    let item3 = pair_key(Some(0), &[], Some(3), &tables).unwrap();
+    assert_eq!(item3.to_string(), "each-order~3_c");
+    let nested_item = pair_key(Some(1), &[3], Some(7), &tables).unwrap();
+    assert_eq!(nested_item.to_string(), "each-order~3.lines~7_c");
+
+    // Error cases.
+    assert!(matches!(
+        pair_key(Some(99), &[], None, &tables),
+        Err(KeyError::Tables(_))
+    ));
+    assert!(matches!(
+        pair_key(Some(1), &[], Some(0), &tables),
+        Err(KeyError::Tables(_))
+    ));
+
+    // Prefix range and disjointness laws for `each~3_c`.
+    let item3_text = item3.to_string();
+    assert!(inside("each-order").iter().any(|p| p.contains(&item3_text)));
+    assert!(
+        pass("each-order", 3)
+            .iter()
+            .any(|p| p.contains(&item3_text))
+    );
+    assert!(!own_records("each-order").contains(&item3_text));
+    assert!(
+        !pass("each-order", 4)
+            .iter()
+            .any(|p| p.contains(&item3_text))
+    );
+
+    let each_outcome = group_key(0, &[], &tables, None).unwrap();
+    let each_pair = pair_key(Some(0), &[], None, &tables).unwrap();
+    let item4 = pair_key(Some(0), &[], Some(4), &tables).unwrap();
+    let child = group_key(1, &[3], &tables, None).unwrap();
+    assert_ne!(item3, each_outcome);
+    assert_ne!(item3, each_pair);
+    assert_ne!(item3, item4);
+    assert_ne!(item3, child);
+}
+
+fn order_tables_fixture() -> OrderTables {
+    // Root:
+    //   seq_rank 0: site 0 (`_e0`)
+    //   seq_rank 1: group 0 (`each`, pass 0 is Chunked(2) at rank 1, site 0 inside at rank 0, child `inner` at rank 2)
+    //   seq_rank 2: group 1 (`a`, parallel sibling 1) & group 2 (`b`, parallel sibling 2)
+    //   seq_rank 3: group 3 (`c`, second parallel form) & group 4 (`d`, second parallel form)
+    //   seq_rank 4: group 5 (`seq`, sequential pass 0 at rank 1, child `pre` at rank 0, child `post` at rank 2)
+    OrderTables {
+        groups: vec![
+            OrderGroup {
+                step_id: "each".to_string(),
+                parent: None,
+                seq_rank: 1,
+                passes: vec![OrderPass {
+                    mode: PassMode::Chunked(2),
+                    seq_rank: 1,
+                }],
+            },
+            OrderGroup {
+                step_id: "a".to_string(),
+                parent: None,
+                seq_rank: 2,
+                passes: vec![],
+            },
+            OrderGroup {
+                step_id: "b".to_string(),
+                parent: None,
+                seq_rank: 2,
+                passes: vec![],
+            },
+            OrderGroup {
+                step_id: "c".to_string(),
+                parent: None,
+                seq_rank: 3,
+                passes: vec![],
+            },
+            OrderGroup {
+                step_id: "d".to_string(),
+                parent: None,
+                seq_rank: 3,
+                passes: vec![],
+            },
+            OrderGroup {
+                step_id: "seq".to_string(),
+                parent: None,
+                seq_rank: 4,
+                passes: vec![OrderPass {
+                    mode: PassMode::Sequential,
+                    seq_rank: 1,
+                }],
+            },
+            // 6: `inner` inside `each`
+            OrderGroup {
+                step_id: "inner".to_string(),
+                parent: Some(0),
+                seq_rank: 2,
+                passes: vec![],
+            },
+            // 7: `pre` inside `seq`
+            OrderGroup {
+                step_id: "pre".to_string(),
+                parent: Some(5),
+                seq_rank: 0,
+                passes: vec![],
+            },
+            // 8: `post` inside `seq`
+            OrderGroup {
+                step_id: "post".to_string(),
+                parent: Some(5),
+                seq_rank: 2,
+                passes: vec![],
+            },
+            // 9: `par-each` with Concurrent pass mode
+            OrderGroup {
+                step_id: "par-each".to_string(),
+                parent: None,
+                seq_rank: 5,
+                passes: vec![OrderPass {
+                    mode: PassMode::Concurrent,
+                    seq_rank: 0,
+                }],
+            },
+        ],
+        sites: vec![
+            OrderSite {
+                group: None,
+                ordinal: 0,
+                seq_rank: 0,
+            },
+            // Clock read inside `each` before pass 0
+            OrderSite {
+                group: Some(0),
+                ordinal: 0,
+                seq_rank: 0,
+            },
+            // Site inside `each` after pass 0
+            OrderSite {
+                group: Some(0),
+                ordinal: 1,
+                seq_rank: 2,
+            },
+            // Sites inside `seq`
+            OrderSite {
+                group: Some(5),
+                ordinal: 0,
+                seq_rank: 0,
+            },
+            OrderSite {
+                group: Some(5),
+                ordinal: 1,
+                seq_rank: 1,
+            },
+        ],
+    }
+}
+
+#[test]
+fn order_handles_chunked_sequential_parallel_interleaved_and_host_records() {
+    let t = order_tables_fixture();
+
+    // Flip duality on all KeyOrd variants.
+    for ord in [
+        KeyOrd::Equal,
+        KeyOrd::Ancestor,
+        KeyOrd::Descendant,
+        KeyOrd::Before,
+        KeyOrd::After,
+        KeyOrd::Concurrent,
+    ] {
+        assert_eq!(ord.flip().flip(), ord);
+    }
+
+    // Chunked(2): items 0 and 1 concurrent, both before items 2 and 3.
+    let e0 = parse("each~0_c").unwrap();
+    let e1 = parse("each~1_c").unwrap();
+    let e2 = parse("each~2_c").unwrap();
+    let e3 = parse("each~3_c").unwrap();
+    assert_eq!(compare(&e0, &e1, &t), KeyOrd::Concurrent);
+    assert_eq!(compare(&e0, &e2, &t), KeyOrd::Before);
+    assert_eq!(compare(&e2, &e1, &t), KeyOrd::After);
+    assert_eq!(compare(&e2, &e3, &t), KeyOrd::Concurrent);
+
+    // Concurrent pass mode: any distinct passes are concurrent.
+    assert_eq!(
+        compare(
+            &parse("par-each~0_c").unwrap(),
+            &parse("par-each~10_c").unwrap(),
+            &t
+        ),
+        KeyOrd::Concurrent
+    );
+
+    // Sequential vs sibling Parallel forms.
+    let a = parse("a_e0").unwrap();
+    let b = parse("b_e0").unwrap();
+    let c = parse("c_e0").unwrap();
+    let d = parse("d_e0").unwrap();
+    assert_eq!(compare(&a, &b, &t), KeyOrd::Concurrent);
+    assert_eq!(compare(&c, &d, &t), KeyOrd::Concurrent);
+    assert_eq!(compare(&a, &c, &t), KeyOrd::Before);
+    assert_eq!(compare(&b, &d, &t), KeyOrd::Before);
+    assert_eq!(compare(&d, &a, &t), KeyOrd::After);
+
+    // Interleaved sites, passes, and child steps inside `seq` and `each`.
+    let each_clock = parse("each_e0").unwrap();
+    let each_pass0 = parse("each~0_c").unwrap();
+    let each_after = parse("each_e1").unwrap();
+    assert_eq!(compare(&each_clock, &each_pass0, &t), KeyOrd::Before);
+    assert_eq!(compare(&each_pass0, &each_after, &t), KeyOrd::Before);
+    assert_eq!(compare(&each_clock, &each_after, &t), KeyOrd::Before);
+
+    let seq_pre = parse("seq.pre").unwrap();
+    let seq_pass0 = parse("seq~0_e0").unwrap();
+    let seq_pass9 = parse("seq~9_e0").unwrap();
+    let seq_pass10 = parse("seq~10_e0").unwrap();
+    let seq_post = parse("seq.post").unwrap();
+    assert_eq!(compare(&seq_pre, &seq_pass0, &t), KeyOrd::Before);
+    assert_eq!(compare(&seq_pass9, &seq_pass10, &t), KeyOrd::Before);
+    assert_eq!(compare(&seq_pass10, &seq_post, &t), KeyOrd::Before);
+    assert_eq!(compare(&seq_pre, &seq_post, &t), KeyOrd::Before);
+
+    // Inside / pass containment.
+    let each_out = parse("each").unwrap();
+    let each_pair = parse("each_c").unwrap();
+    let each_item_child = parse("each~0.inner").unwrap();
+    assert_eq!(compare(&each_out, &each_pass0, &t), KeyOrd::Ancestor);
+    assert_eq!(compare(&each_pass0, &each_out, &t), KeyOrd::Descendant);
+    assert_eq!(compare(&each_pair, &each_pass0, &t), KeyOrd::Ancestor);
+    assert_eq!(compare(&each_pass0, &each_item_child, &t), KeyOrd::Ancestor);
+    assert_eq!(
+        compare(&each_item_child, &each_pass0, &t),
+        KeyOrd::Descendant
+    );
+
+    // Host records on `seq`: Before outcome, After capture, Concurrent with effects/passes/children/other host records.
+    let seq_att1 = parse("seq_a1").unwrap();
+    let seq_att2 = parse("seq_a2").unwrap();
+    let seq_dead = parse("seq_d").unwrap();
+    let seq_pair = parse("seq_c").unwrap();
+    let seq_out = parse("seq").unwrap();
+    let seq_eff = parse("seq_e0").unwrap();
+    assert_eq!(compare(&seq_pair, &seq_att1, &t), KeyOrd::Before);
+    assert_eq!(compare(&seq_att1, &seq_out, &t), KeyOrd::Before);
+    assert_eq!(compare(&seq_att1, &seq_att1, &t), KeyOrd::Equal);
+    assert_eq!(compare(&seq_att1, &seq_att2, &t), KeyOrd::Concurrent);
+    assert_eq!(compare(&seq_att1, &seq_dead, &t), KeyOrd::Concurrent);
+    assert_eq!(compare(&seq_att1, &seq_eff, &t), KeyOrd::Concurrent);
+    assert_eq!(compare(&seq_att1, &seq_pass0, &t), KeyOrd::Concurrent);
+    assert_eq!(compare(&seq_att1, &seq_pre, &t), KeyOrd::Concurrent);
+
+    // Unknown step or site falls back to Concurrent (and Equal for identical keys).
+    let unk1 = parse("unknown_e0").unwrap();
+    let unk2 = parse("unknown_e1").unwrap();
+    assert_eq!(compare(&unk1, &unk1, &t), KeyOrd::Equal);
+    assert_eq!(compare(&unk1, &unk2, &t), KeyOrd::Concurrent);
+    assert_eq!(compare(&unk1, &a, &t), KeyOrd::Concurrent);
+
+    // Chunked(0) treated as Chunked(1) without division by zero.
+    let zero_chunk = OrderTables {
+        groups: vec![OrderGroup {
+            step_id: "z".to_string(),
+            parent: None,
+            seq_rank: 0,
+            passes: vec![OrderPass {
+                mode: PassMode::Chunked(0),
+                seq_rank: 0,
+            }],
+        }],
+        sites: vec![],
+    };
+    assert_eq!(
+        compare(
+            &parse("z~0_c").unwrap(),
+            &parse("z~1_c").unwrap(),
+            &zero_chunk
+        ),
+        KeyOrd::Before
+    );
+}
+
+fn order_tables_and_keys() -> impl Strategy<Value = (OrderTables, Vec<Key>)> {
+    let mode_strat = prop_oneof![
+        Just(PassMode::Sequential),
+        Just(PassMode::Concurrent),
+        (1u32..=4).prop_map(PassMode::Chunked),
+    ];
+    (mode_strat.clone(), mode_strat).prop_flat_map(|(m_outer, m_each)| {
+        let mut tables = OrderTables::default();
+        // 0: `root-seq` (Sequential pass 0 rank 1, child `init` rank 0, child `tail` rank 2, site 0 rank 0, site 1 rank 2)
+        tables.groups.push(OrderGroup {
+            step_id: "root-seq".to_string(),
+            parent: None,
+            seq_rank: 0,
+            passes: vec![OrderPass {
+                mode: m_outer,
+                seq_rank: 1,
+            }],
+        });
+        // 1: `init` inside `root-seq`
+        tables.groups.push(OrderGroup {
+            step_id: "init".to_string(),
+            parent: Some(0),
+            seq_rank: 0,
+            passes: vec![],
+        });
+        // 2: `each` inside `root-seq`
+        tables.groups.push(OrderGroup {
+            step_id: "each".to_string(),
+            parent: Some(0),
+            seq_rank: 1,
+            passes: vec![OrderPass {
+                mode: m_each,
+                seq_rank: 0,
+            }],
+        });
+        // 3: `tail` inside `root-seq`
+        tables.groups.push(OrderGroup {
+            step_id: "tail".to_string(),
+            parent: Some(0),
+            seq_rank: 2,
+            passes: vec![],
+        });
+        // 4, 5: sibling futures `f1`, `f2` at root
+        tables.groups.push(OrderGroup {
+            step_id: "f1".to_string(),
+            parent: None,
+            seq_rank: 1,
+            passes: vec![],
+        });
+        tables.groups.push(OrderGroup {
+            step_id: "f2".to_string(),
+            parent: None,
+            seq_rank: 1,
+            passes: vec![],
+        });
+        // 6: `after` at root
+        tables.groups.push(OrderGroup {
+            step_id: "after".to_string(),
+            parent: None,
+            seq_rank: 2,
+            passes: vec![],
+        });
+        // 7: `item-step` inside `each`
+        tables.groups.push(OrderGroup {
+            step_id: "item-step".to_string(),
+            parent: Some(2),
+            seq_rank: 0,
+            passes: vec![],
+        });
+        tables.sites = vec![
+            OrderSite {
+                group: None,
+                ordinal: 0,
+                seq_rank: 3,
+            },
+            OrderSite {
+                group: Some(0),
+                ordinal: 0,
+                seq_rank: 0,
+            },
+            OrderSite {
+                group: Some(0),
+                ordinal: 1,
+                seq_rank: 2,
+            },
+            OrderSite {
+                group: Some(2),
+                ordinal: 0,
+                seq_rank: 1,
+            },
+            OrderSite {
+                group: Some(4),
+                ordinal: 0,
+                seq_rank: 0,
+            },
+            OrderSite {
+                group: Some(5),
+                ordinal: 0,
+                seq_rank: 0,
+            },
+        ];
+
+        let pool = vec![
+            parse("_c").unwrap(),
+            parse("_e0").unwrap(),
+            parse("root-seq").unwrap(),
+            parse("root-seq_c").unwrap(),
+            parse("root-seq_a1").unwrap(),
+            parse("root-seq_d").unwrap(),
+            parse("root-seq_e0").unwrap(),
+            parse("root-seq_e1").unwrap(),
+            parse("root-seq.init").unwrap(),
+            parse("root-seq~0.each").unwrap(),
+            parse("root-seq~0.each_c").unwrap(),
+            parse("root-seq~0.each~0_c").unwrap(),
+            parse("root-seq~0.each~1_c").unwrap(),
+            parse("root-seq~0.each~2_c").unwrap(),
+            parse("root-seq~0.each~0.item-step").unwrap(),
+            parse("root-seq~0.each~2.item-step").unwrap(),
+            parse("root-seq~0.each_e0").unwrap(),
+            parse("root-seq~1.each~0_c").unwrap(),
+            parse("root-seq~2.tail").unwrap(),
+            parse("f1_c").unwrap(),
+            parse("f1_e0").unwrap(),
+            parse("f1").unwrap(),
+            parse("f2_c").unwrap(),
+            parse("f2_e0").unwrap(),
+            parse("f2").unwrap(),
+            parse("after").unwrap(),
+        ];
+
+        (
+            Just(tables),
+            prop::collection::vec(prop::sample::select(pool), 3..=12),
+        )
+    })
+}
+
+proptest! {
+    #[test]
+    fn order_satisfies_partial_order_and_containment_laws(
+        (tables, keys) in order_tables_and_keys()
+    ) {
+        for a in &keys {
+            prop_assert_eq!(compare(a, a, &tables), KeyOrd::Equal);
+            prop_assert_ne!(compare(a, a, &tables), KeyOrd::Before);
+            prop_assert_ne!(compare(a, a, &tables), KeyOrd::Concurrent);
+        }
+
+        for a in &keys {
+            for b in &keys {
+                let ab = compare(a, b, &tables);
+                let ba = compare(b, a, &tables);
+                prop_assert_eq!(ab, ba.flip(), "flip duality failed for {} vs {}", a, b);
+
+                if ab == KeyOrd::Before {
+                    prop_assert_ne!(ba, KeyOrd::Before);
+                }
+                if ab == KeyOrd::Concurrent {
+                    prop_assert_eq!(ba, KeyOrd::Concurrent);
+                }
+
+                // Prefix containment matches `Ancestor` / `Descendant` when comparing against
+                // `Outcome` or `Capture` keys (records without `seq_rank` interleaving).
+                let b_is_container_record = b.record().is_none()
+                    || b.record().is_some_and(|r| r.kind() == Kind::Capture);
+                if b_is_container_record && !b.frames().is_empty() {
+                    let b_path = b.frame_path();
+                    let a_text = a.to_string();
+                    let a_inside_b = inside(&b_path).iter().any(|p| p.contains(&a_text));
+                    prop_assert_eq!(
+                        ab == KeyOrd::Descendant,
+                        a_inside_b,
+                        "containment mismatch for {} inside {}",
+                        a,
+                        b
+                    );
+                }
+            }
+        }
+
+        // `Before` transitivity across operational keys (excluding `Outcome` and `Capture`
+        // boundary records, where `Child < Effect < Outcome` yields `Descendant` on `(Child, Outcome)`).
+        let causal_keys: Vec<&Key> = keys
+            .iter()
+            .filter(|k| k.record().is_some_and(|r| r.kind() != Kind::Capture))
+            .collect();
+        for a in &causal_keys {
+            for b in &causal_keys {
+                if compare(a, b, &tables) != KeyOrd::Before {
+                    continue;
+                }
+                for c in &causal_keys {
+                    if compare(b, c, &tables) == KeyOrd::Before {
+                        prop_assert_eq!(
+                            compare(a, c, &tables),
+                            KeyOrd::Before,
+                            "transitivity failed for {} < {} < {}",
+                            a,
+                            b,
+                            c
+                        );
+                    }
+                }
+            }
+        }
     }
 }

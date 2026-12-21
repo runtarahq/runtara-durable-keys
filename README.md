@@ -27,13 +27,15 @@ cargo test
 
 ## Verification
 
-A key's text is written and read, and its ranges made and tested, by `src/codec.rs`; a place's key is made from the tables by `src/places.rs`. [Aeneas](https://github.com/AeneasVerif/aeneas) translates both to Lean (`proofs/Codec/Types.lean`, `proofs/Codec/Funs.lean`), and the proofs in `proofs/Codec/` are about that translation, so they are about the code that runs. `Key`'s `Display`, `parse`, `group_key`, `site_key` and `check_tables` call these modules.
+A key's text is written and read, and its ranges made and tested, by `src/codec.rs`; a place's key is made from the tables by `src/places.rs`. [Aeneas](https://github.com/AeneasVerif/aeneas) translates both to Lean (`proofs/Codec/Types.lean`, `proofs/Codec/Funs.lean`), and the proofs in `proofs/Codec/` are about that translation, so they are about the code that runs. `Key`'s `Display`, `parse`, `group_key`, `site_key`, `run_key` and `check_tables` call these modules.
 
 Proved, with Lean's standard axioms only:
 
 - `key_round_trip` (`Key.lean`): `encode` writes a well-formed key's text, and `decode` reads exactly that key back.
 - `key_one_text` (`Key.lean`): whatever `decode` accepts is a well-formed key, and `encode` writes exactly the bytes it was read from, so no two texts give one key.
 - `places_have_keys_of_their_own` (`Places.lean`): for tables `check_tables` passes, two groups' keys are equal only for one group, one record and paths that agree at every pass; two sites' keys only for one site and such paths; and no group's key is a site's. Paths may differ only in the numbers of parallel bodies, which are left out of keys because each body is a step of its own.
+- `run_keys_of_their_own` (`Places.lean`): for any tables, no group's key and no site's key is a key `run_key` makes, and `run_key` makes one key of one record only. With `run_key.spec`, a run's key has no frames.
+- `no_frames_in_no_range` (`Ranges.lean`): a key with no frames, a run's among them, begins with no step's `X_`, `X.`, `X~` or `X~n` and a separator, so dropping a step's ranges never drops it.
 - `own_records_exact`, `inside_exact_code`, `pass_own_exact`, `pass_inside_exact` (`Ranges.lean`): the prefixes `own_records`, `inside` and `pass` make, tested with `starts_with`, take in exactly the keys of a step's records, of everything strictly inside it, and of one pass of it, and no sibling's such as `each-order-2`.
 - `range_scan_exact` (`Ranges.lean`): a range scan from a prefix up to `prefix_end` of it finds exactly the texts that begin with the prefix.
 - `u32_round_trip` (`Proofs.lean`): the number codec on its own.

@@ -208,6 +208,38 @@ pub fn frames(
     frames
 }
 
+/// Like [`frames`], appending `item` to the innermost frame's passes.
+pub fn frames_with_item(
+    tables: &RawTables,
+    chain: &[u32],
+    path: &[u32],
+    entries: &[RawEntry],
+    item: u32,
+) -> Vec<RawFrame> {
+    let mut fs: Vec<RawFrame> = Vec::new();
+    let mut c = 0;
+    while c < chain.len() {
+        let id = chain[c];
+        let mut passes: Vec<u32> = Vec::new();
+        let mut j = 0;
+        while j < entries.len() {
+            if is_pass_of(&entries[j], id) {
+                passes.push(path[j]);
+            }
+            j += 1;
+        }
+        if c + 1 == chain.len() {
+            passes.push(item);
+        }
+        fs.push(RawFrame {
+            step_id: tables.groups[id as usize].step_id.clone(),
+            passes,
+        });
+        c += 1;
+    }
+    fs
+}
+
 /// Whether `record` is an effect's outcome, `e`: a site's record only.
 pub fn is_effect(record: &Option<RawRecord>) -> bool {
     match record {
@@ -241,6 +273,76 @@ pub fn group_key(
         frames: frames(tables, &ch, path, entries),
         record,
     })
+}
+
+/// The key of `record` of the run itself: no frames. An effect's outcome is a site's record,
+/// not the run's: [`site_key`].
+pub fn run_key(record: RawRecord) -> Result<RawKey, PlaceError> {
+    let record = Some(record);
+    if is_effect(&record) {
+        return Err(PlaceError::EffectRecord);
+    }
+    Ok(RawKey {
+        frames: Vec::new(),
+        record,
+    })
+}
+
+/// The pair key (`_c`) of a branch: the run itself (`group = None`), a step (`group = Some(g),
+/// item = None`), or an overlapping mapping item (`group = Some(g), item = Some(idx)`).
+pub fn pair_key(
+    tables: &RawTables,
+    group: Option<u32>,
+    path: &[u32],
+    item: Option<u32>,
+) -> Result<RawKey, PlaceError> {
+    match group {
+        None => {
+            if path.len() != 0 {
+                return Err(PlaceError::PathLength);
+            }
+            match item {
+                Some(_) => Err(PlaceError::Nesting),
+                None => {
+                    let mut letters: Vec<u8> = Vec::new();
+                    letters.push(b'c');
+                    Ok(RawKey {
+                        frames: Vec::new(),
+                        record: Some(RawRecord {
+                            letters,
+                            number: None,
+                        }),
+                    })
+                }
+            }
+        }
+        Some(g) => {
+            let ch = match chain(tables, Some(g)) {
+                Ok(ch) => ch,
+                Err(e) => return Err(e),
+            };
+            if !nests(tables, &ch) {
+                return Err(PlaceError::Nesting);
+            }
+            let entries = &tables.groups[g as usize].path;
+            if path.len() != entries.len() {
+                return Err(PlaceError::PathLength);
+            }
+            let fs = match item {
+                None => frames(tables, &ch, path, entries),
+                Some(idx) => frames_with_item(tables, &ch, path, entries, idx),
+            };
+            let mut letters: Vec<u8> = Vec::new();
+            letters.push(b'c');
+            Ok(RawKey {
+                frames: fs,
+                record: Some(RawRecord {
+                    letters,
+                    number: None,
+                }),
+            })
+        }
+    }
 }
 
 /// The key of site `site`'s outcome at `path`: the record `e<ordinal>`.
