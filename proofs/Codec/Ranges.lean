@@ -1,4 +1,5 @@
 import Codec.Key
+import Codec.Places
 open Aeneas Aeneas.Std Result
 
 set_option maxHeartbeats 1000000
@@ -751,5 +752,99 @@ theorem range_scan_exact (pre : Slice Std.U8) (init : List Nat) (b : Nat)
   intro e he s
   rw [he, hpre]
   exact range_exact init b s
+
+/-! # Overlapping mapping item pairs (`each~i_c`) -/
+
+theorem framesV_of_map_frameView (k : codec.RawKey) :
+    framesV k = k.frames.val.map frameView := rfl
+
+theorem passV_strictlyInsideV (fs : List FV) (hne : fs ≠ []) (n : Std.U32) :
+    StrictlyInsideV (passV fs n) fs := by
+  refine ⟨fs.dropLast, fs.getLast hne, ((fs.getLast hne).1, (fs.getLast hne).2 ++ [n]), [],
+    ?_, ?_, rfl, ⟨[n], ?_⟩, Or.inl ?_⟩
+  · exact (List.dropLast_append_getLast hne).symm
+  · simp [passV, List.getLast?_eq_some_getLast hne]
+  · simp
+  · simp
+
+theorem passV_ne_self (fs : List FV) (hne : fs ≠ []) (n : Std.U32) :
+    passV fs n ≠ fs := by
+  intro heq
+  have h1 := congrArg List.getLast? heq
+  simp only [passV, List.getLast?_eq_some_getLast hne, Option.map_some, Option.toList_some,
+    List.getLast?_append, List.getLast?_singleton, Option.some_or, Option.some.injEq] at h1
+  have h2 := congrArg (fun f : FV => f.2.length) h1
+  simp at h2
+
+/-- **`each~i_c` lies in `inside(each)` and `pass(each, i)`, and outside `own_records(each)`**:
+for any valid `each~i_c` key produced by `pair_key T (some g) path (some i)`, its text begins
+with `each.` or `each~` (in fact `each~`), begins with `each~i_`, and does not begin with
+`each_`. -/
+theorem each_item_pair_ranges (T : places.RawTables) (g : Std.U32) (path : Slice Std.U32)
+    (i : Std.U32) (k : codec.RawKey) (hk : WfKey k)
+    (hpair : places.pair_key T (some g) path (some i) = ok (.Ok k)) :
+    ∃ ch, IsChain T ch ∧ ch.getLast? = some g.val ∧ Nests T ch ∧
+      let fs := framesOf T ch (pathOf T g.val) path.val
+      fs ≠ [] ∧ (∀ v ∈ fs, WfV v) ∧
+      (encPathV fs ++ [46] <+: encKey k ∨ encPathV fs ++ [126] <+: encKey k) ∧
+      (encPathV fs ++ 126 :: ascii (dec i.val) ++ [95] <+: encKey k) ∧
+      ¬ (encPathV fs ++ [95] <+: encKey k) := by
+  obtain ⟨⟨ch, hC, hlast, hN, -, hfr⟩, r, hr, -⟩ := of_spec_eq (pair_key.spec T (some g) path (some i)) hpair k rfl
+  have hne_ch : ch ≠ [] := by intro h; simp [h] at hlast
+  let fs := framesOf T ch (pathOf T g.val) path.val
+  have hne_fs : fs ≠ [] := by
+    intro h
+    have := congrArg List.length h
+    simp [fs, framesOf] at this
+    exact hne_ch this
+  have hframes : framesV k = passV fs i := by
+    rw [framesV_of_map_frameView, hfr]
+    exact framesOfWithItem_as_framesOf T ch (pathOf T g.val) path.val i
+  have hwf_k := wf_views k hk
+  have hwf_fs : ∀ v ∈ fs, WfV v := by
+    intro v hv
+    have hdl := List.dropLast_append_getLast hne_fs
+    rw [← hdl] at hv
+    simp only [List.mem_append, List.mem_singleton] at hv
+    rcases hv with hv | rfl
+    · exact hwf_k v (by rw [hframes]; simp [passV]; left; exact hv)
+    · have := hwf_k ((fs.getLast hne_fs).1, (fs.getLast hne_fs).2 ++ [i])
+        (by rw [hframes]; simp [passV, List.getLast?_eq_some_getLast hne_fs])
+      exact this
+  refine ⟨ch, hC, hlast, hN, hne_fs, hwf_fs, ?_, ?_, ?_⟩
+  · exact (inside_exact fs hne_fs hwf_fs k hk).mpr (by rw [hframes]; exact passV_strictlyInsideV fs hne_fs i)
+  · have hown := (own_exact (passV fs i) (passV_ne fs hne_fs i) (passV_wf fs hne_fs hwf_fs i) k hk).mpr
+      ⟨hframes, by simp [hr]⟩
+    rw [← passV_text fs hne_fs i] at hown
+    simpa [List.append_assoc] using hown
+  · intro hown
+    have heq := ((own_exact fs hne_fs hwf_fs k hk).mp hown).1
+    rw [hframes] at heq
+    exact passV_ne_self fs hne_fs i heq
+
+/-- **`each~i_c` is disjoint from every other durability key**: it is distinct from `each`,
+`each_e<s>`, `each_c`, `each~i.child`, and every sibling `each~j_c` (`i ≠ j`). -/
+theorem each_item_pair_disjoint (T : places.RawTables) (hT : places.check_tables T = ok true)
+    (g : Std.U32) (p : Slice Std.U32) (i : Std.U32) (k : codec.RawKey)
+    (hpair : places.pair_key T (some g) p (some i) = ok (.Ok k)) :
+    (∀ (g2 : Std.U32) (p2 : Slice Std.U32) (r2 : Option codec.RawRecord),
+      places.group_key T g2 p2 r2 = ok (.Ok k) → False) ∧
+    (∀ (s : Std.U32) (q : Slice Std.U32),
+      places.site_key T s q = ok (.Ok k) → False) ∧
+    (∀ (g2 : Option Std.U32) (p2 : Slice Std.U32) (j : Std.U32),
+      (some g ≠ g2 ∨ i ≠ j) →
+      places.pair_key T g2 p2 (some j) = ok (.Ok k) → False) := by
+  obtain ⟨hp_own, hps, hpg⟩ := pair_key_of_their_own T hT
+  refine ⟨?_, ?_, ?_⟩
+  · intro g2 p2 r2 hg2
+    obtain ⟨-, hnone, -⟩ := hpg (some g) p (some i) g2 p2 r2 k hpair hg2
+    cases hnone
+  · intro s q hs
+    exact hps (some g) p (some i) s q k hpair hs
+  · intro g2 p2 j hne hj
+    obtain ⟨hg_eq, hi_eq, -⟩ := hp_own (some g) g2 p p2 (some i) (some j) k hpair hj
+    rcases hne with hne | hne
+    · exact hne hg_eq
+    · exact hne (Option.some.inj hi_eq)
 
 end runtara_durable_keys

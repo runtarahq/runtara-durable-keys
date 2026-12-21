@@ -1442,4 +1442,580 @@ theorem run_keys_of_their_own (T : places.RawTables) :
     rw [(of_spec_eq (run_key.spec r2) h2 k rfl).2.2] at h
     exact (Option.some.inj h).symm
 
+/-! # Pair keys (`_c`, `<step>_c`, `<each>~<i>_c`) -/
+
+/-- Like `framesOf`, appending `item` to the innermost frame's passes. -/
+def framesOfWithItem (T : places.RawTables) (ch : List Nat) (es : List places.RawEntry)
+    (path : List Std.U32) (item : Std.U32) : List (List Std.U8 × List Std.U32) :=
+  match ch with
+  | [] => []
+  | [c] => [(stepIdOf T c, passesOf es path c ++ [item])]
+  | c :: cs => (stepIdOf T c, passesOf es path c) :: framesOfWithItem T cs es path item
+
+/-- `k` is the pair key `pair_key` makes of `(group, path, item)`. -/
+def PairKeyIs (T : places.RawTables) (group : Option Nat) (path : List Std.U32)
+    (item : Option Std.U32) (k : codec.RawKey) : Prop :=
+  (match group with
+  | none => path = [] ∧ item = none ∧ k.frames.val = []
+  | some g => ∃ ch, IsChain T ch ∧ ch.getLast? = some g ∧ Nests T ch ∧
+      path.length = (pathOf T g).length ∧
+      k.frames.val.map frameView = match item with
+        | none => framesOf T ch (pathOf T g) path
+        | some idx => framesOfWithItem T ch (pathOf T g) path idx) ∧
+  ∃ r, k.record = some r ∧ vals r.letters.val = [99] ∧ r.number = none
+
+theorem frames_with_item_loop0_loop0.spec (path : Slice Std.U32) (es : Slice places.RawEntry)
+    (id : Std.U32) (passes : alloc.vec.Vec Std.U32) (j : Std.Usize)
+    (hl : path.length = es.length) (hj : j.val ≤ es.length)
+    (hb : passes.length + (es.length - j.val) ≤ Usize.max) :
+    places.frames_with_item_loop0_loop0 path es id passes j ⦃ ps =>
+      ps.val = passes.val ++ passesOf (es.val.drop j.val) (path.val.drop j.val) id.val ⦄ := by
+  unfold places.frames_with_item_loop0_loop0
+  dsimp only
+  split
+  · rename_i hlt
+    have hlt' : j.val < es.val.length := by simp at hlt; agrind
+    step as ⟨e, he⟩
+    step as ⟨b, hb2⟩
+    have hd := passesOf_drop es.val path.val id.val j.val (by simpa using hl) hlt'
+    split
+    · rename_i hbt
+      step as ⟨p, hp⟩
+      step as ⟨passes1, hp1⟩
+      step as ⟨j1, hj1⟩
+      apply WP.spec_mono (frames_with_item_loop0_loop0.spec path es id passes1 j1 hl
+        (by simp [hj1]; agrind) (by simp [hp1, hj1]; simp at hb; agrind))
+      intro ps hps
+      rw [hps, hp1, hd, hj1, ← he, hp]
+      have : entryOwner e = some id.val := by simpa [hbt] using hb2
+      simp [this]
+    · rename_i hbt
+      step as ⟨j1, hj1⟩
+      apply WP.spec_mono (frames_with_item_loop0_loop0.spec path es id passes j1 hl
+        (by simp [hj1]; agrind) (by simp [hj1]; simp at hb; agrind))
+      intro ps hps
+      rw [hps, hd, hj1, ← he]
+      have : ¬ entryOwner e = some id.val := by simpa [hbt] using hb2
+      simp [this]
+  · rename_i hge
+    have : es.val.length ≤ j.val := by simp at hge; agrind
+    simp [List.drop_eq_nil_of_le this, passesOf]
+termination_by es.length - j.val
+decreasing_by
+  · scalar_tac
+  · scalar_tac
+
+theorem passesOf_length_le (es : List places.RawEntry) (path : List Std.U32) (id : Nat) :
+    (passesOf es path id).length ≤ es.length := by
+  induction es generalizing path with
+  | nil => simp [passesOf]
+  | cons e es ih =>
+    cases path with
+    | nil => simp [passesOf]
+    | cons p ps =>
+      simp only [passesOf, List.length_append, List.length_cons]
+      have := ih ps
+      split <;> simp <;> agrind
+
+theorem frames_with_item_loop0.spec (T : places.RawTables) (ch path : Slice Std.U32)
+    (es : Slice places.RawEntry) (item : Std.U32) (fs : alloc.vec.Vec codec.RawFrame)
+    (c : Std.Usize) (hch : ∀ x ∈ ch.val, x.val < (Gs T).length)
+    (hl : path.length = es.length) (hc : c.val ≤ ch.length)
+    (hb : fs.length + (ch.length - c.val) ≤ Usize.max)
+    (hroom : ∀ hne : 0 < ch.val.length,
+      passesOf es.val path.val (ch.val[ch.val.length - 1]'(by agrind)).val = []) :
+    places.frames_with_item_loop0 T ch path es item fs c ⦃ out =>
+      out.val.map frameView = fs.val.map frameView ++
+        framesOfWithItem T ((ch.val.map (·.val)).drop c.val) es.val path.val item ⦄ := by
+  unfold places.frames_with_item_loop0
+  dsimp only
+  split
+  · rename_i hlt
+    have hlt' : c.val < ch.val.length := by simp at hlt; agrind
+    step as ⟨id, hid⟩
+    have hidl : id.val < (Gs T).length := by rw [hid]; exact hch _ (List.getElem_mem _)
+    step with frames_with_item_loop0_loop0.spec path es id (alloc.vec.Vec.new Std.U32) 0#usize hl
+      (by simp) (by simp) as ⟨passes, hps⟩
+    step as ⟨i1, hi1⟩
+    have hpasses1 : (if i1 = ch.len then alloc.vec.Vec.push passes item else ok passes) ⦃ ps1 =>
+        ps1.val = passes.val ++ (if c.val + 1 = ch.val.length then [item] else []) ⦄ := by
+      split
+      · rename_i heq
+        have hc1 : c.val + 1 = ch.val.length := by
+          have := congrArg UScalar.val heq; simp [hi1] at this; exact this
+        have hp_nil : passes.length = 0 := by
+          have h0 := hroom (by agrind)
+          have hid_last : id = ch.val[ch.val.length - 1]'(by agrind) := by
+            rw [hid]; congr 1; agrind
+          rw [← hid_last] at h0
+          have hps' : passes.val = [] := by simpa [h0] using hps
+          simp [alloc.vec.Vec.length, hps']
+        step as ⟨ps1, hps1_step⟩
+        simp [hc1, hps1_step]
+      · rename_i hne
+        have hc1 : c.val + 1 ≠ ch.val.length := by
+          intro h; apply hne; exact UScalar.eq_of_val_eq (by simp [hi1, h])
+        simp [hc1]
+    apply WP.spec_bind hpasses1
+    intro passes1 hps1
+    step as ⟨i3, hi3⟩
+    step as ⟨rg, hrg⟩
+    step as ⟨sid, hsid⟩
+    step as ⟨fs1, hf1⟩
+    step as ⟨c1, hc1⟩
+    apply WP.spec_mono (frames_with_item_loop0.spec T ch path es item fs1 c1 hch hl
+      (by simp [hc1]; agrind) (by simp [hf1, hc1]; simp at hb; agrind) hroom)
+    intro out hout
+    rw [hout, hf1]
+    have hd : (ch.val.map (·.val)).drop c.val =
+        id.val :: (ch.val.map (·.val)).drop (c.val + 1) := by
+      rw [List.drop_eq_getElem_cons (by simpa using hlt')]
+      simp [hid]
+    rw [hd, hc1]
+    cases htail : (ch.val.map (·.val)).drop (c.val + 1) with
+    | nil =>
+      have hc_end : c.val + 1 = ch.val.length := by
+        have := congrArg List.length htail
+        simp at this
+        agrind
+      simp only [framesOfWithItem, List.map_cons, List.map_append, List.map_nil,
+        List.append_assoc, List.singleton_append]
+      congr 2
+      simp only [frameView, hsid, hrg, hi3, hps1, hps, hc_end, ite_true]
+      rw [stepIdOf_get T id.val hidl]
+      simp
+    | cons y ys =>
+      have hc_mid : c.val + 1 ≠ ch.val.length := by
+        intro h; have := congrArg List.length htail; simp [h] at this
+      simp only [framesOfWithItem, List.map_cons, List.map_append, List.map_nil,
+        List.append_assoc, List.singleton_append]
+      congr 2
+      simp only [frameView, hsid, hrg, hi3, hps1, hps, hc_mid, ite_false]
+      rw [stepIdOf_get T id.val hidl]
+      simp
+  · rename_i hge
+    have : ch.val.length ≤ c.val := by simp at hge; agrind
+    rw [List.drop_eq_nil_of_le (by simpa using this)]
+    simp [framesOfWithItem]
+termination_by ch.length - c.val
+decreasing_by scalar_tac
+
+theorem frames_with_item.spec (T : places.RawTables) (ch path : Slice Std.U32)
+    (es : Slice places.RawEntry) (item : Std.U32)
+    (hch : ∀ x ∈ ch.val, x.val < (Gs T).length) (hl : path.length = es.length)
+    (hroom : ∀ hne : 0 < ch.val.length,
+      passesOf es.val path.val (ch.val[ch.val.length - 1]'(by agrind)).val = []) :
+    places.frames_with_item T ch path es item ⦃ fs =>
+      fs.val.map frameView = framesOfWithItem T (ch.val.map (·.val)) es.val path.val item ⦄ := by
+  unfold places.frames_with_item
+  apply WP.spec_mono (frames_with_item_loop0.spec T ch path es item _ 0#usize hch hl (by simp) (by simp) hroom)
+  intro fs hfs
+  simpa using hfs
+
+/-- Every chain is duplicate-free: `ch[0]` has no parent while `ch[i + 1]` has parent `ch[i]`. -/
+theorem isChain_nodup (T : places.RawTables) (ch : List Nat) (hC : IsChain T ch) : ch.Nodup := by
+  rw [List.nodup_iff_getElem?_ne_getElem?]
+  intro i j hij hj
+  have hne : ∀ i j (hi : i < ch.length) (hj : j < ch.length), i < j → ch[i] ≠ ch[j] := by
+    intro i
+    induction i with
+    | zero =>
+      intro j _ hj hlt heq
+      obtain ⟨j', rfl⟩ := Nat.exists_eq_succ_of_ne_zero (by agrind : j ≠ 0)
+      have h0 := hC.2.1 (by agrind)
+      have hs := hC.2.2 j' hj
+      rw [← heq, h0] at hs
+      cases hs
+    | succ i ih =>
+      intro j hi hj hlt heq
+      obtain ⟨j', rfl⟩ := Nat.exists_eq_succ_of_ne_zero (by agrind : j ≠ 0)
+      have hp1 := hC.2.2 i hi
+      have hp2 := hC.2.2 j' hj
+      rw [← heq, hp1] at hp2
+      simp only [Option.some.injEq] at hp2
+      exact ih j' (by agrind) (by agrind) (by agrind) hp2
+  simp [List.getElem?_eq_getElem (by agrind : i < ch.length), List.getElem?_eq_getElem hj]
+  exact hne i j (by agrind) hj hij
+
+theorem passesOf_eq_nil_of_no_owner (es : List places.RawEntry) (path : List Std.U32) (g : Nat)
+    (hpl : path.length = es.length) (hno : ∀ j, j < es.length → entryOwner es[j]! ≠ some g) :
+    passesOf es path g = [] := by
+  induction es generalizing path with
+  | nil => simp [passesOf]
+  | cons e es ih =>
+    cases path with
+    | nil => simp at hpl
+    | cons p ps =>
+      have h0 := hno 0 (by simp)
+      simp only [List.getElem!_cons_zero] at h0
+      simp only [passesOf, h0, ite_false, List.nil_append]
+      exact ih ps (by simp at hpl; exact hpl)
+        (fun j hj ho => hno (j + 1) (by simp at hj ⊢; agrind) (by simpa using ho))
+
+/-- A group does not count passes of itself in its own path. -/
+theorem passesOf_self_eq_nil (T : places.RawTables) (ch : List Nat) (hC : IsChain T ch)
+    (g : Nat) (hlast : ch.getLast? = some g) (hN : Nests T ch) (path : List Std.U32)
+    (hpl : path.length = (pathOf T g).length) :
+    passesOf (pathOf T g) path g = [] := by
+  have hne : ch ≠ [] := by intro h; simp [h] at hlast
+  have hpos : 0 < ch.length := List.length_pos_of_ne_nil hne
+  have hg_eq : ch[ch.length - 1]'(by agrind) = g := by
+    rw [← List.getLast_eq_getElem hne]; simpa [List.getLast?_eq_some_getLast hne] using hlast
+  have hnot : g ∉ ch.take (ch.length - 1) := by
+    intro hmem
+    obtain ⟨k, hk, hgk⟩ := List.mem_take_iff_getElem.mp hmem
+    have hnd := isChain_nodup T ch hC
+    have hlt : k < ch.length - 1 := by agrind
+    have := (List.nodup_iff_injective_getElem.mp hnd)
+      (a₁ := ⟨k, by agrind⟩) (a₂ := ⟨ch.length - 1, by agrind⟩) (by simpa [hg_eq] using hgk)
+    simp at this; agrind
+  have hno : ∀ j, j < (pathOf T g).length → entryOwner (pathOf T g)[j]! ≠ some g := by
+    intro j hj ho
+    have := owners_before T ch hN (ch.length - 1) (by agrind) j g (by rw [hg_eq]; exact hj)
+      (by rw [hg_eq]; exact ho)
+    exact hnot this
+  exact passesOf_eq_nil_of_no_owner (pathOf T g) path g hpl hno
+
+/-- `pair_key` makes the key `PairKeyIs` describes. -/
+theorem pair_key.spec (T : places.RawTables) (group : Option Std.U32) (path : Slice Std.U32)
+    (item : Option Std.U32) :
+    places.pair_key T group path item ⦃ r => ∀ k, r = .Ok k →
+      PairKeyIs T (group.map (·.val)) path.val item k ⦄ := by
+  unfold places.pair_key
+  cases group with
+  | none =>
+    simp only
+    split
+    · simp
+    · rename_i hp0
+      have hp_nil : path.val = [] := by simpa using hp0
+      cases item with
+      | some idx => simp
+      | none =>
+        simp only
+        step as ⟨letters, hlet⟩
+        intro k hk
+        simp only [core.result.Result.Ok.injEq] at hk
+        subst hk
+        refine ⟨⟨hp_nil, rfl, rfl⟩, _, rfl, by simp [hlet, vals], rfl⟩
+  | some g =>
+    simp only
+    step with chain.spec T (some g) as ⟨r, hr⟩
+    cases r with
+    | Err e => simp
+    | Ok ch =>
+      obtain ⟨hC, hlast⟩ := hr ch rfl
+      have hch : ∀ x ∈ (alloc.vec.Vec.deref ch).val, x.val < (Gs T).length := by
+        intro x hx; exact hC.1 x.val (by simp at hx ⊢; exact ⟨x, hx, rfl⟩)
+      obtain ⟨-, hgl⟩ := chain_mem T _ hC g.val (by simpa using hlast)
+      simp only
+      step with nests.spec T _ hch as ⟨b1, hb1⟩
+      split
+      · rename_i hn
+        have hN := hb1 hn
+        step as ⟨i, hi⟩
+        step as ⟨rg, hrg⟩
+        have hrgp : rg.path.val = pathOf T g.val := by
+          rw [pathOf_get T g.val hgl, hrg]; simp [hi]
+        split
+        · simp
+        · rename_i hpl
+          have hpl' : path.val.length = rg.path.val.length := by simp at hpl; agrind
+          have hl' : path.length = (alloc.vec.Vec.deref rg.path).length := by
+            show path.val.length = (alloc.vec.Vec.deref rg.path).val.length
+            rw [deref_val]; exact hpl'
+          have hfs : (match item with
+              | none => places.frames T (alloc.vec.Vec.deref ch) path (alloc.vec.Vec.deref rg.path)
+              | some idx => places.frames_with_item T (alloc.vec.Vec.deref ch) path
+                  (alloc.vec.Vec.deref rg.path) idx) ⦃ fs =>
+              fs.val.map frameView = match item with
+                | none => framesOf T (ch.val.map (·.val)) (pathOf T g.val) path.val
+                | some idx => framesOfWithItem T (ch.val.map (·.val)) (pathOf T g.val) path.val idx ⦄ := by
+            cases item with
+            | none =>
+              apply WP.spec_mono (frames.spec T _ path _ hch hl')
+              intro fs hfs; simpa [hrgp] using hfs
+            | some idx =>
+              have hroom : ∀ hne : 0 < (alloc.vec.Vec.deref ch).val.length,
+                  passesOf (alloc.vec.Vec.deref rg.path).val path.val
+                    ((alloc.vec.Vec.deref ch).val[(alloc.vec.Vec.deref ch).val.length - 1]'(by agrind)).val = [] := by
+                intro hne
+                simp only [deref_val] at hne ⊢
+                rw [hrgp]
+                have hne_c : ch.val.map (·.val) ≠ [] := by
+                  intro h; have := congrArg List.length h; simp at this; agrind
+                have hg_last : (ch.val[ch.val.length - 1]'(by agrind)).val = g.val := by
+                  have := hlast
+                  rw [List.getLast?_eq_some_getLast hne_c, List.getLast_eq_getElem hne_c] at this
+                  simpa using Option.some.inj this
+                rw [hg_last]
+                exact passesOf_self_eq_nil T (ch.val.map (·.val)) hC g.val (by simpa using hlast)
+                  (by simpa using hN) path.val (by rw [← hrgp]; exact hpl')
+              apply WP.spec_mono (frames_with_item.spec T _ path _ idx hch hl' hroom)
+              intro fs hfs; simpa [hrgp] using hfs
+          apply WP.spec_bind hfs
+          intro fs hfs'
+          step as ⟨letters, hlet⟩
+          intro k hk
+          simp only [core.result.Result.Ok.injEq] at hk
+          subst hk
+          refine ⟨⟨ch.val.map (·.val), hC, by simpa using hlast, by simpa using hN, ?_, hfs'⟩,
+            _, rfl, by simp [hlet, vals], rfl⟩
+          rw [← hrgp]; exact hpl'
+      · simp
+
+/-- `framesOfWithItem` appends `item` to the last frame of `framesOf`. -/
+
+theorem framesOfWithItem_as_framesOf (T : places.RawTables) (ch : List Nat) (es : List places.RawEntry)
+    (path : List Std.U32) (item : Std.U32) :
+    framesOfWithItem T ch es path item =
+      (framesOf T ch es path).dropLast ++
+        ((framesOf T ch es path).getLast?.map (fun f => (f.1, f.2 ++ [item]))).toList := by
+  induction ch with
+  | nil => simp [framesOfWithItem, framesOf]
+  | cons c cs ih =>
+    cases cs with
+    | nil => simp [framesOfWithItem, framesOf]
+    | cons c2 cs2 =>
+      simp only [framesOfWithItem, framesOf, List.map_cons]
+      have hne : ((stepIdOf T c2, passesOf es path c2) ::
+          cs2.map (fun x => (stepIdOf T x, passesOf es path x))) ≠ [] := by simp
+      rw [List.dropLast_cons_of_ne_nil hne, List.getLast?_cons_cons]
+      simpa [framesOf] using congrArg ((stepIdOf T c, passesOf es path c) :: ·) ih
+
+theorem framesOfWithItem_fst (T : places.RawTables) (ch : List Nat) (es : List places.RawEntry)
+    (path : List Std.U32) (item : Std.U32) :
+    (framesOfWithItem T ch es path item).map Prod.fst = ch.map (stepIdOf T) := by
+  induction ch with
+  | nil => simp [framesOfWithItem]
+  | cons c cs ih =>
+    cases cs with
+    | nil => simp [framesOfWithItem]
+    | cons c2 cs2 => simp [framesOfWithItem, ih]
+
+theorem framesOf_eq_withItem_absurd (T : places.RawTables) (hU : Unique T) (C1 C2 : List Nat)
+    (h1 : IsChain T C1) (h2 : IsChain T C2) (g : Nat) (hl1 : C1.getLast? = some g)
+    (hl2 : C2.getLast? = some g) (hN1 : Nests T C1) (p1 p2 : List Std.U32)
+    (hpl1 : p1.length = (pathOf T g).length) (idx : Std.U32)
+    (heq : framesOf T C1 (pathOf T g) p1 = framesOfWithItem T C2 (pathOf T g) p2 idx) : False := by
+  have hs : C1.map (stepIdOf T) = C2.map (stepIdOf T) := by
+    have := congrArg (List.map Prod.fst) heq
+    simpa [framesOf, framesOfWithItem_fst, Function.comp_def] using this
+  have hC := chain_unique T hU C1 C2 h1 h2 hs
+  subst hC
+  have hne : C1 ≠ [] := by intro h; simp [h] at hl1
+  have hpos : 0 < C1.length := List.length_pos_of_ne_nil hne
+  have hg_last : C1[C1.length - 1]'(by agrind) = g := by
+    rw [← List.getLast_eq_getElem hne]; simpa [List.getLast?_eq_getLast hne] using hl1
+  have hlast_eq : (framesOf T C1 (pathOf T g) p1).getLast? =
+      (framesOfWithItem T C1 (pathOf T g) p2 idx).getLast? := congrArg List.getLast? heq
+  rw [framesOfWithItem_as_framesOf] at hlast_eq
+  have hneF : framesOf T C1 (pathOf T g) p1 ≠ [] := by
+    intro h; have := congrArg List.length h; simp [framesOf] at this; exact hne this
+  have hlast1 : (framesOf T C1 (pathOf T g) p1).getLast? =
+      some (stepIdOf T g, passesOf (pathOf T g) p1 g) := by
+    simp [framesOf, List.getLast?_map, hl1]
+  have hlast2 : ((framesOf T C1 (pathOf T g) p2).dropLast ++
+      ((framesOf T C1 (pathOf T g) p2).getLast?.map (fun f => (f.1, f.2 ++ [idx]))).toList).getLast? =
+      some (stepIdOf T g, passesOf (pathOf T g) p2 g ++ [idx]) := by
+    have hlast_p2 : (framesOf T C1 (pathOf T g) p2).getLast? =
+        some (stepIdOf T g, passesOf (pathOf T g) p2 g) := by
+      simp [framesOf, List.getLast?_map, hl1]
+    rw [hlast_p2]
+    simp
+  rw [hlast1, hlast2] at hlast_eq
+  simp only [Option.some.injEq, Prod.mk.injEq] at hlast_eq
+  have hnil := passesOf_self_eq_nil T C1 h1 g hl1 hN1 p1 hpl1
+  rw [hnil] at hlast_eq
+  have := congrArg List.length hlast_eq.2
+  simp at this
+
+/-- **`pair_key` gives every branch a key of its own**, distinct from every other branch pair,
+every site key, and every step outcome (`group_key ... none`). -/
+theorem pair_key_of_their_own (T : places.RawTables) (hT : places.check_tables T = ok true) :
+    (∀ (g1 g2 : Option Std.U32) (p1 p2 : Slice Std.U32) (i1 i2 : Option Std.U32) (k : codec.RawKey),
+      places.pair_key T g1 p1 i1 = ok (.Ok k) → places.pair_key T g2 p2 i2 = ok (.Ok k) →
+      g1 = g2 ∧ i1 = i2 ∧
+        match g1 with
+        | none => p1.val = [] ∧ p2.val = []
+        | some g => SamePasses (pathOf T g.val) p1.val p2.val) ∧
+    (∀ (g : Option Std.U32) (p : Slice Std.U32) (i : Option Std.U32)
+        (s : Std.U32) (q : Slice Std.U32) (k : codec.RawKey),
+      places.pair_key T g p i = ok (.Ok k) → places.site_key T s q = ok (.Ok k) → False) ∧
+    (∀ (g1 : Option Std.U32) (p1 : Slice Std.U32) (i1 : Option Std.U32)
+        (g2 : Std.U32) (p2 : Slice Std.U32) (r2 : Option codec.RawRecord) (k : codec.RawKey),
+      places.pair_key T g1 p1 i1 = ok (.Ok k) → places.group_key T g2 p2 r2 = ok (.Ok k) →
+      g1 = some g2 ∧ i1 = none ∧ r2 = k.record) := by
+  have hU : Unique T := of_spec_eq (check_tables.spec T) hT rfl
+  refine ⟨?_, ?_, ?_⟩
+  · intro g1 g2 p1 p2 i1 i2 k h1 h2
+    have k1 := of_spec_eq (pair_key.spec T g1 p1 i1) h1 k rfl
+    have k2 := of_spec_eq (pair_key.spec T g2 p2 i2) h2 k rfl
+    cases g1 with
+    | none =>
+      obtain ⟨⟨hp1, hi1, hf1⟩, -⟩ := k1
+      cases g2 with
+      | none =>
+        obtain ⟨⟨hp2, hi2, -⟩, -⟩ := k2
+        exact ⟨rfl, by rw [hi1, hi2], hp1, hp2⟩
+      | some g2' =>
+        obtain ⟨⟨C2, -, hlast2, -, -, hf2⟩, -⟩ := k2
+        exfalso
+        have hlen := congrArg List.length hf2
+        rw [hf1] at hlen
+        cases C2 with
+        | nil => simp at hlast2
+        | cons x xs =>
+          cases i2 with
+          | none => simp [framesOf] at hlen
+          | some idx => cases xs <;> simp [framesOfWithItem] at hlen
+    | some g1' =>
+      obtain ⟨⟨C1, hC1, hl1, hN1, hpl1, hf1⟩, -⟩ := k1
+      cases g2 with
+      | none =>
+        obtain ⟨⟨-, -, hf2⟩, -⟩ := k2
+        exfalso
+        have hlen := congrArg List.length hf1
+        rw [hf2] at hlen
+        cases C1 with
+        | nil => simp at hl1
+        | cons x xs =>
+          cases i1 with
+          | none => simp [framesOf] at hlen
+          | some idx => cases xs <;> simp [framesOfWithItem] at hlen
+      | some g2' =>
+        obtain ⟨⟨C2, hC2, hl2, hN2, hpl2, hf2⟩, -⟩ := k2
+        have hfst : C1.map (stepIdOf T) = C2.map (stepIdOf T) := by
+          have := congrArg (List.map Prod.fst) (hf1.symm.trans hf2)
+          cases i1 <;> cases i2 <;>
+            simp [framesOf, framesOfWithItem_fst, Function.comp_def] at this <;> exact this
+        have hC := chain_unique T hU C1 C2 hC1 hC2 hfst
+        subst hC
+        have hg : g1'.val = g2'.val := by rw [hl1] at hl2; simpa using hl2
+        have hg' : g1' = g2' := UScalar.eq_of_val_eq hg
+        subst hg'
+        refine ⟨rfl, ?_, ?_⟩
+        · cases i1 with
+          | none =>
+            cases i2 with
+            | none => rfl
+            | some idx2 =>
+              exfalso
+              exact framesOf_eq_withItem_absurd T hU C1 C1 hC1 hC2 g1'.val hl1 hl2 hN1
+                p1.val p2.val hpl1 idx2 (hf1.symm.trans hf2)
+          | some idx1 =>
+            cases i2 with
+            | none =>
+              exfalso
+              exact framesOf_eq_withItem_absurd T hU C1 C1 hC2 hC1 g1'.val hl2 hl1 hN2
+                p2.val p1.val hpl2 idx1 (hf2.symm.trans hf1)
+            | some idx2 =>
+              have heq := hf1.symm.trans hf2
+              have hlast_eq := congrArg List.getLast? heq
+              dsimp only at hlast_eq
+              rw [framesOfWithItem_as_framesOf, framesOfWithItem_as_framesOf] at hlast_eq
+              have hlp1 : (framesOf T C1 (pathOf T g1'.val) p1.val).getLast? =
+                  some (stepIdOf T g1'.val, passesOf (pathOf T g1'.val) p1.val g1'.val) := by
+                simp [framesOf, List.getLast?_map, hl1]
+              have hlp2 : (framesOf T C1 (pathOf T g1'.val) p2.val).getLast? =
+                  some (stepIdOf T g1'.val, passesOf (pathOf T g1'.val) p2.val g1'.val) := by
+                simp [framesOf, List.getLast?_map, hl1]
+              rw [hlp1, hlp2] at hlast_eq
+              simp only [Option.map_some, Option.toList_some, List.getLast?_append,
+                List.getLast?_singleton, Option.some_or, Option.some.injEq, Prod.mk.injEq] at hlast_eq
+              rw [passesOf_self_eq_nil T C1 hC1 g1'.val hl1 hN1 p1.val hpl1,
+                passesOf_self_eq_nil T C1 hC2 g1'.val hl2 hN2 p2.val hpl2] at hlast_eq
+              simp only [List.nil_append, List.cons.injEq, and_true] at hlast_eq
+              rw [hlast_eq.2]
+        · have heq := hf1.symm.trans hf2
+          have hpass : ∀ c ∈ C1, passesOf (pathOf T g1'.val) p1.val c =
+              passesOf (pathOf T g1'.val) p2.val c := by
+            intro c hc
+            have h1' : (framesOf T C1 (pathOf T g1'.val) p1.val).map Prod.snd =
+                (framesOf T C1 (pathOf T g1'.val) p2.val).map Prod.snd := by
+              cases i1 <;> cases i2
+              · simpa [framesOf] using congrArg (List.map Prod.snd) heq
+              · exfalso
+                exact framesOf_eq_withItem_absurd T hU C1 C1 hC1 hC2 g1'.val hl1 hl2 hN1
+                  p1.val p2.val hpl1 _ heq
+              · exfalso
+                exact framesOf_eq_withItem_absurd T hU C1 C1 hC2 hC1 g1'.val hl2 hl1 hN2
+                  p2.val p1.val hpl2 _ heq.symm
+              · rename_i idx1 idx2
+                have hdl := congrArg List.dropLast heq
+                dsimp only at hdl
+                rw [framesOfWithItem_as_framesOf, framesOfWithItem_as_framesOf] at hdl
+                have hlp1 : (framesOf T C1 (pathOf T g1'.val) p1.val).getLast? =
+                    some (stepIdOf T g1'.val, passesOf (pathOf T g1'.val) p1.val g1'.val) := by
+                  simp [framesOf, List.getLast?_map, hl1]
+                have hlp2 : (framesOf T C1 (pathOf T g1'.val) p2.val).getLast? =
+                    some (stepIdOf T g1'.val, passesOf (pathOf T g1'.val) p2.val g1'.val) := by
+                  simp [framesOf, List.getLast?_map, hl1]
+                rw [hlp1, hlp2] at hdl
+                simp only [Option.map_some, Option.toList_some, List.dropLast_concat] at hdl
+                have hneF : ∀ p, framesOf T C1 (pathOf T g1'.val) p ≠ [] := by
+                  intro p h
+                  have : C1 = [] := List.eq_nil_of_length_eq_zero (by simpa [framesOf] using congrArg List.length h)
+                  simp [this] at hl1
+                have hl_p1 : (framesOf T C1 (pathOf T g1'.val) p1.val).getLast? =
+                    some (stepIdOf T g1'.val, []) := by
+                  rw [hlp1, passesOf_self_eq_nil T C1 hC1 g1'.val hl1 hN1 p1.val hpl1]
+                have hl_p2 : (framesOf T C1 (pathOf T g1'.val) p2.val).getLast? =
+                    some (stepIdOf T g1'.val, []) := by
+                  rw [hlp2, passesOf_self_eq_nil T C1 hC2 g1'.val hl2 hN2 p2.val hpl2]
+                have hfull : framesOf T C1 (pathOf T g1'.val) p1.val =
+                    framesOf T C1 (pathOf T g1'.val) p2.val := by
+                  rw [← List.dropLast_append_getLast (hneF p1.val),
+                    ← List.dropLast_append_getLast (hneF p2.val), hdl]
+                  congr 2
+                  have h1l : (framesOf T C1 (pathOf T g1'.val) p1.val).getLast? =
+                      (framesOf T C1 (pathOf T g1'.val) p2.val).getLast? := by
+                    rw [hl_p1, hl_p2]
+                  rw [List.getLast?_eq_some_getLast (hneF p1.val),
+                    List.getLast?_eq_some_getLast (hneF p2.val)] at h1l
+                  exact Option.some.inj h1l
+                simpa [framesOf] using congrArg (List.map Prod.snd) hfull
+            simp only [framesOf, List.map_map, Function.comp_def] at h1'
+            exact List.map_inj_left.mp h1' c hc
+          have hne : C1 ≠ [] := by intro h; simp [h] at hl1
+          have hlast : C1[C1.length - 1]'(by have := List.length_pos_of_ne_nil hne; agrind) = g1'.val := by
+            rw [← List.getLast_eq_getElem hne]; simpa [List.getLast?_eq_getLast hne] using hl1
+          apply passes_agree C1 (pathOf T g1'.val) p1.val p2.val hpl1 hpl2 _ hpass
+          intro j o hj ho
+          have := owners_before T C1 hN1 (C1.length - 1) (by have := List.length_pos_of_ne_nil hne; agrind)
+            j o (by rw [hlast]; exact hj) (by rw [hlast]; exact ho)
+          exact List.mem_of_mem_take this
+  · intro g p i s q k h1 h2
+    obtain ⟨-, r1, hr1, hv1, -⟩ := of_spec_eq (pair_key.spec T g p i) h1 k rfl
+    obtain ⟨-, -, -, -, -, -, -, -, r2, hr2, hv2, -⟩ := of_spec_eq (site_key.spec T s q) h2 k rfl
+    rw [hr1] at hr2
+    cases hr2
+    rw [hv1] at hv2
+    cases hv2
+  · intro g1 p1 i1 g2 p2 r2 k h1 h2
+    have k1 := of_spec_eq (pair_key.spec T g1 p1 i1) h1 k rfl
+    have k2 := of_spec_eq (group_key.spec T g2 p2 r2) h2 k rfl
+    cases g1 with
+    | none =>
+      obtain ⟨⟨-, -, hf1⟩, -⟩ := k1
+      exact absurd hf1 (group_key_has_frame T _ _ _ k k2)
+    | some g1' =>
+      obtain ⟨-, C2, hC2, hl2, hN2, hpl2, hf2, hr2⟩ := k2
+      obtain ⟨⟨C1, hC1, hl1, hN1, hpl1, hf1⟩, -⟩ := k1
+      have hfst : C1.map (stepIdOf T) = C2.map (stepIdOf T) := by
+        have := congrArg (List.map Prod.fst) (hf1.symm.trans hf2)
+        cases i1 <;> simp [framesOf, framesOfWithItem_fst, Function.comp_def] at this <;> exact this
+      have hC := chain_unique T hU C1 C2 hC1 hC2 hfst
+      subst hC
+      have hg : g1'.val = g2.val := by rw [hl1] at hl2; simpa using hl2
+      have hg' : g1' = g2 := UScalar.eq_of_val_eq hg
+      subst hg'
+      refine ⟨rfl, ?_, hr2.symm⟩
+      cases i1 with
+      | none => rfl
+      | some idx =>
+        exfalso
+        exact framesOf_eq_withItem_absurd T hU C1 C1 hC2 hC1 g1'.val hl2 hl1 hN1
+          p2.val p1.val hpl2 idx (hf2.symm.trans hf1)
+
 end runtara_durable_keys

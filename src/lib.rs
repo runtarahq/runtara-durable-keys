@@ -83,7 +83,10 @@ use std::fmt;
 use std::str::FromStr;
 
 pub mod codec;
+pub mod order;
 pub mod places;
+
+pub use order::{KeyOrd, OrderGroup, OrderPass, OrderSite, OrderTables, PassMode, compare};
 
 /// The longest step ID, in characters.
 pub const MAX_STEP_ID_LEN: usize = 64;
@@ -587,6 +590,19 @@ pub fn group_key(
 /// effect's outcome is a site's record, not the run's: [`site_key`].
 pub fn run_key(record: Record) -> Result<Key, KeyError> {
     places::run_key(record.raw())
+        .map_err(place_error)
+        .and_then(key_of)
+}
+
+/// The pair key (`_c`) of a branch: the run itself (`group = None`), a step (`group = Some(g),
+/// item = None`), or an overlapping mapping item (`group = Some(g), item = Some(idx)`).
+pub fn pair_key(
+    group: Option<u32>,
+    path: &[u32],
+    item: Option<u32>,
+    tables: &KeyTables,
+) -> Result<Key, KeyError> {
+    places::pair_key(&tables.0, group, path, item)
         .map_err(place_error)
         .and_then(key_of)
 }
